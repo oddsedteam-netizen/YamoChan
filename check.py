@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -229,6 +230,13 @@ def check_imports() -> None:
         "services.rp_commands",
         "services.service_cleanup",
         "services.permissions",
+        "services.punishment",
+        "services.call",
+        "services.admin",
+        "services.complaints",
+        "services.antiraid",
+        "services.join_queue",
+        "services.richtext",
         "keyboards.inline",
         "handlers.events",
         "handlers.roleplay",
@@ -236,6 +244,19 @@ def check_imports() -> None:
         "handlers.quiet_hours",
         "handlers.callbacks",
         "handlers.rules",
+        "handlers.call",
+        "handlers.moderation",
+        "handlers.admin_panel",
+        "handlers.complaints",
+        "handlers.antiraid",
+        "handlers.diagnostics",
+        "handlers.faq",
+        "handlers.start",
+        "utils.command_filter",
+        "utils.telegram",
+        "utils.lock",
+        "utils.dedup",
+        "utils.faq_texts",
         "bot",
     )
     for name in modules:
@@ -244,6 +265,157 @@ def check_imports() -> None:
             check(f"импорт {name}", True)
         except Exception as exc:  # noqa: BLE001
             check(f"импорт {name}", False, f"{type(exc).__name__}: {exc}")
+
+
+def check_call_logic() -> None:
+    """Проверить Call-режим: распознавание команд, батчи и шапку вызова."""
+    import config
+    from database import queries
+    from handlers import call as call_handler
+    from services import call as call_service, profile as profile_service
+
+    def parsed(text: str):
+        """Разобрать текст команды вызова (или ``None``)."""
+        return call_handler.parse_call(text)
+
+    check("parse_call('.калл ...')", getattr(parsed(".калл всем"), "text", None) == "всем")
+    check("parse_call('.калл')", getattr(parsed(".калл"), "text", None) == "")
+    check("parse_call('!call привет')", getattr(parsed("!call привет"), "text", None) == "привет")
+    check("parse_call('/калл@YamoChanBot')", parsed("/калл@YamoChanBot") is not None)
+    check("parse_call('.кал') — опечатка", parsed(".кал") is not None)
+    check("parse_call('.кол') — опечатка", parsed(".кол") is not None)
+    check("parse_call('привет') — не команда", parsed("привет") is None)
+
+    link = '<a href="tg://user?id=1">Участник</a>'
+    batches = call_service.split_batches([link] * 120)
+    check("split_batches: несколько пачек", len(batches) >= 3, str(len(batches)))
+    check(
+        "split_batches: каждая пачка в лимите Telegram",
+        all(
+            sum(sum(2 if ord(ch) > 0xFFFF else 1 for ch in item) + 1 for item in batch)
+            <= config.CALL_MESSAGE_LIMIT
+            for batch in batches
+        ),
+    )
+    check("split_batches: пустой список", call_service.split_batches([]) == [])
+
+    header = profile_service.build_call_header_text("Вася", 424242)
+    check("шапка вызова содержит упоминание автора", "tg://user?id=424242" in header)
+    check(
+        "настройки Call: ключ call_enabled в дефолтах",
+        "call_enabled" in config.DEFAULT_CHAT_SETTINGS,
+    )
+    check(
+        "настройки Call: есть миграция старого ключа call_mode",
+        "call_mode" in queries.ALIASED_SETTING_KEYS.values(),
+    )
+
+
+def check_privacy() -> None:
+    """Проверить, что Telegram-ID не попадает в тексты бота."""
+    import config
+    from database.models import ChatUser, Complaint, UserProfile
+    from services import complaints as complaints_service
+    from services import profile as profile_service, richtext
+
+    user_id = 424242
+    member = type(
+        "Member",
+        (),
+        {"id": user_id, "full_name": "Тестовый", "first_name": "Тестовый"},
+    )()
+    profile = UserProfile(user_id=user_id, first_name="Тестовый")
+    chat_user = ChatUser(chat_id=-100500, user_id=user_id)
+    complaint = Complaint(id=1, user_id=user_id, reason="other", description="Тест")
+    texts = {
+        "профиль": profile_service.build_profile_text(profile, {}, [], {}, 0),
+        "инфо": profile_service.build_user_info_text(profile, chat_user, [], "Тестовый"),
+        "сводка входа": profile_service.build_join_profile_summary(
+            profile, chat_user, member
+        ),
+        "рейд": profile_service.build_raid_confirmed_text([(user_id, "Тестовый", None)]),
+        "карточка жалобы": complaints_service.build_card_text(complaint),
+        "уведомление о жалобе": complaints_service.build_owner_notification_text(
+            complaint, 0, [], {}
+        ),
+    }
+    for name, text in texts.items():
+        # Ссылки tg://user?id=… — это упоминание, а не показ ID: их не считаем.
+        visible = re.sub(r"tg://user\?id=\d+", "tg://user?id=…", text)
+        check(f"Telegram-ID вырезан: {name}", str(user_id) not in visible, text)
+    check("пустое имя → «Участник»", profile_service.public_name(None) == "Участник")
+    check(
+        "плейсхолдер {id} вырезан из приветствия",
+        richtext.placeholder_values(member)[config.ID_PLACEHOLDER] == "",
+    )
+    neutral_header = profile_service.build_call_header_text("Вася", user_id, neutral=True)
+    check(
+        "антидеанон: шапка вызова не раскрывает админа",
+        "Вася" not in neutral_header and "Админ" in neutral_header and str(user_id) not in neutral_header,
+        neutral_header,
+    )
+    hidden_info = profile_service.build_user_info_text(
+        profile, chat_user, [], "Тестовый", "secret_login", hide_username=True
+    )
+    check(
+        "антидеанон: .инфо скрывает @username админа",
+        "secret_login" not in hidden_info and "скрыт" in hidden_info,
+        hidden_info,
+    )
+
+
+def check_settings_roundtrip() -> None:
+    """Проверить запись настроек: ключи не теряются, старые имена читаются."""
+    import asyncio
+    import json
+    import tempfile
+
+    import config
+    from database import queries
+    from database.db import Database
+
+    async def scenario() -> tuple[bool, bool, bool]:
+        """Прогнать сценарий на временной базе."""
+        path = Path(tempfile.gettempdir()) / "yamochan_check_settings.db"
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        db = Database(path)
+        await db.connect()
+        await db.init_schema()
+        try:
+            await queries.ensure_chat(db, -100777, "Проверочный чат", 3)
+            await queries.update_chat_setting(db, -100777, "call_enabled", True)
+            after = await queries.get_chat_settings(db, -100777)
+            chat = await queries.get_chat(db, -100777)
+            allowed = (
+                set(config.DEFAULT_CHAT_SETTINGS)
+                | set(queries.ALIASED_SETTING_KEYS)
+                | set(queries.ALIASED_SETTING_KEYS.values())
+            )
+            clean = set(chat.settings or {}) <= allowed
+            await db.execute(
+                "UPDATE chats SET settings = ? WHERE chat_id = ?",
+                (json.dumps({"call_mode": True, "call_enabled": False}), -100777),
+            )
+            legacy = await queries.get_chat_settings(db, -100777)
+            return (
+                bool(after.get("call_enabled")),
+                clean,
+                bool(legacy.get("call_enabled")),
+            )
+        finally:
+            await db.close()
+
+    try:
+        enabled, clean, legacy = asyncio.run(scenario())
+    except Exception as exc:  # noqa: BLE001
+        check("настройки: запись/чтение", False, f"{type(exc).__name__}: {exc}")
+        return
+    check("настройки: call_enabled сохраняется", enabled)
+    check("настройки: служебные ключи не пишутся в JSON чата", clean)
+    check("настройки: старый ключ call_mode читается как включённый", legacy)
 
 
 def main() -> int:
@@ -267,6 +439,9 @@ def main() -> int:
         check_quiet_hours_logic()
         check_rp_logic()
         check_screens()
+        check_call_logic()
+        check_privacy()
+        check_settings_roundtrip()
         check_imports()
 
     print()

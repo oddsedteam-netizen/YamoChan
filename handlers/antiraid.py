@@ -140,7 +140,7 @@ async def suspects_report(db: Database, user_ids: Sequence[int]) -> list[tuple[i
         except Exception:
             profile = None
         if profile is None:
-            report.append((user_id, f"ID {user_id}", None))
+            report.append((user_id, "Пользователь", None))
         else:
             report.append((user_id, profile.display_name, profile.username))
     return report

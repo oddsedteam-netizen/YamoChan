@@ -351,6 +351,51 @@ async def is_admin_or_anon(
     return await is_chat_administrator(bot, chat_id, author)
 
 
+async def is_hidden_actor(
+    bot: Bot,
+    db: Database,
+    chat_id: int,
+    user_id: Optional[int],
+    message: Optional[Message] = None,
+) -> bool:
+    """Нужно ли скрывать имя автора действия (антидеанон администрации).
+
+    Имя/юзернейм никогда не раскрываются, если действие совершил:
+        * администратор или владелец чата;
+        * анонимный администратор (пост от имени чата или канала);
+        * супер-админ бота или его владелец (``BOT_OWNER_ID``).
+
+    :param bot: экземпляр бота.
+    :param db: соединение с базой данных.
+    :param chat_id: идентификатор чата.
+    :param user_id: идентификатор автора действия (может быть ``None``).
+    :param message: сообщение автора — нужно, чтобы распознать анонимного админа.
+    :returns: ``True``, если автора нужно показывать как «Админ».
+    """
+    if await is_anonymous_admin_sender(bot, chat_id, message):
+        return True
+    if user_id is None:
+        return False
+    try:
+        author = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    if author == GROUP_ANONYMOUS_BOT_ID:
+        return True
+    if author in SUPERADMIN_IDS:
+        return True
+    owner = int(config.BOT_OWNER_ID or 0)
+    if owner > 0 and author == owner:
+        return True
+    try:
+        chat = await queries.get_chat(db, chat_id)
+    except Exception:
+        chat = None
+    if chat is not None and chat.owner_id is not None and int(chat.owner_id) == author:
+        return True
+    return author in await get_chat_admin_ids(bot, chat_id)
+
+
 def disabled_mod_commands(settings: Optional[Mapping[str, Any]]) -> set[str]:
     """Набор модер-команд, выключенных для админов в этом чате.
 
@@ -537,7 +582,11 @@ async def check_moderation_rights(bot: Bot, message: Message) -> ModerationRight
             is_superadmin=True,
         )
 
-    if await can_restrict_members(bot, chat_id, from_user.id):
+    # Любой администратор чата может пользоваться командами: конкретное
+    # действие всё равно проверяет Telegram, а прежнее ограничение «только с
+    # правом can_restrict_members» заставляло бота молча игнорировать админов
+    # с частичными правами — выглядело как «команды не работают».
+    if await is_admin_or_anon(bot, chat_id, from_user.id, message):
         return ModerationRights(
             allowed=True,
             actor_id=from_user.id,
@@ -548,7 +597,7 @@ async def check_moderation_rights(bot: Bot, message: Message) -> ModerationRight
         allowed=False,
         actor_id=from_user.id,
         actor_label=actor_label,
-        reason="нет прав на ограничение участников",
+        reason="нет прав администратора чата",
     )
 
 

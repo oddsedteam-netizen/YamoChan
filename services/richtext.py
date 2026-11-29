@@ -7,8 +7,9 @@ Telegram принимает форматирование не только ра�
 
 Модуль умеет:
     * сохранять текст владельца вместе с сущностями и фото (:class:`RichContent`);
-    * подставлять спец-команды ``{name}``, ``{id}``, ``{mention}``, ``{chat}``
-      и ``{count}``, пересчитывая оффсеты сущностей;
+    * подставлять спец-команды ``{name}``, ``{mention}``, ``{chat}``
+      и ``{count}``, пересчитывая оффсеты сущностей (``{id}`` убран:
+      Telegram-ID в приветствиях не выводится);
     * собирать персональное сообщение с упоминанием новичка (``text_mention``);
     * сворачивать текст в цитату (``expandable_blockquote``) — для правил при входе;
     * отправлять содержимое с фото (как подпись) или без него;
@@ -172,15 +173,14 @@ def mention_html(user_id: int, name: str) -> str:
 
 
 def user_display_name(user: Any) -> str:
-    """Имя пользователя для подстановки — всегда без ``@username``."""
+    """Имя пользователя для подстановки — без ``@username`` и без Telegram-ID."""
     first_name = getattr(user, "first_name", None)
     if first_name:
         return str(first_name).strip()
     full_name = getattr(user, "full_name", None)
     if full_name:
         return str(full_name).strip()
-    user_id = int(getattr(user, "id", 0) or 0)
-    return f"ID {user_id}" if user_id else "Незнакомец"
+    return "Участник"
 
 
 def placeholder_values(
@@ -198,7 +198,9 @@ def placeholder_values(
     name = user_display_name(user)
     return {
         config.NAME_PLACEHOLDER: name,
-        config.ID_PLACEHOLDER: str(int(getattr(user, "id", 0) or 0)),
+        # Telegram-ID в приветствиях больше не выводится: плейсхолдер {id}
+        # поддерживается ради старых текстов и подставляется пустой строкой.
+        config.ID_PLACEHOLDER: "",
         config.MENTION_PLACEHOLDER: name,
         config.CHAT_PLACEHOLDER: str(chat_title or ""),
         config.COUNT_PLACEHOLDER: "" if member_count is None else str(int(member_count)),
@@ -463,7 +465,7 @@ def mention_entity(offset: int, length: int, user: Any) -> dict[str, Any]:
     first_name = str(
         getattr(user, "first_name", None)
         or (user[1] if isinstance(user, tuple) else "")
-        or f"ID {user_id}"
+        or "Участник"
     )
     return {
         "type": TEXT_MENTION_TYPE,
@@ -484,10 +486,10 @@ def build_personal_content(
 ) -> RichContent:
     """Собрать персональное сообщение: шапка с упоминанием + текст владельца.
 
-    Внутри текста подставляются все спец-команды: ``{name}``, ``{id}``,
-    ``{mention}``, ``{chat}`` и ``{count}``. Данные берутся от вошедшего
-    участника, а не от админа. Сам участник отмечается в шапке через
-    ``text_mention`` — это работает без юзернейма.
+    Внутри текста подставляются все спец-команды: ``{name}``,
+    ``{mention}``, ``{chat}`` и ``{count}`` (``{id}`` вырезан). Данные берутся
+    от вошедшего участника, а не от админа. Сам участник отмечается в шапке
+    через ``text_mention`` — это работает без юзернейма.
 
     :param content: текст и фото владельца.
     :param user: участник, к которому обращаемся.

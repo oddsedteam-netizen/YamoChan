@@ -389,7 +389,7 @@ async def _show_complaint_card(callback: CallbackQuery, db: Database, complaint_
 async def _show_user_complaints(callback: CallbackQuery, db: Database, user_id: int) -> None:
     """Показать все жалобы конкретного пользователя."""
     profile = await queries.get_user(db, user_id)
-    name = profile.display_name if profile is not None else f"ID {user_id}"
+    name = profile.display_name if profile is not None else "Пользователь"
     stats = await queries.count_complaints_by_status(db, user_id)
     complaints = await queries.get_complaints(db, user_id=user_id, limit=20)
     items = [(int(item.id or 0), f"📩 Жалоба #{item.id}") for item in complaints]

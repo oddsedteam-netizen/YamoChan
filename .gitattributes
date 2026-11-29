@@ -1,0 +1,6 @@
+# Нормализация переводов строк: код в репозитории — LF (Linux-хостинг).
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.db binary

@@ -204,7 +204,7 @@ MAX_PUNISH_TIME_SECONDS: Final[int] = 366 * 24 * 60 * 60
 
 BAD_REPUTATION_THRESHOLD: Final[int] = -10
 
-ADMIN_NEUTRAL_LABEL: Final[str] = "Администрация"
+ADMIN_NEUTRAL_LABEL: Final[str] = "Админ"
 ADMIN_CACHE_TTL: Final[int] = 300
 
 ANTIRAID_JOIN_LIMIT: Final[int] = 5
@@ -262,12 +262,23 @@ MAX_MESSAGES_TO_DELETE: Final[int] = 100
 
 ANTIRAID_COOLDOWN_SECONDS: Final[int] = 60
 
-CALL_COMMANDS: Final[tuple[str, ...]] = ("калл", "call")
+CALL_COMMANDS: Final[tuple[str, ...]] = ("калл", "кал", "кол", "call")
 CALL_BATCH_SIZE: Final[int] = 50
+CALL_MESSAGE_LIMIT: Final[int] = 3500
 CALL_EMOJI_DEFAULT: Final[str] = "👤"
 CALL_MAX_SCHEDULED: Final[int] = 20
 CALL_SCHEDULED_MIN_DELAY: Final[int] = 30
 CALL_SCHEDULED_MAX_DELAY: Final[int] = 30 * 24 * 60 * 60
+CALL_DISABLED_MESSAGE: Final[str] = (
+    "📞 Call-режим в этом чате выключен~\n\n"
+    "Владелец может включить его так:\n"
+    "/start → 💬 Мои чаты → нужный чат → ⚙️ Настройки → 📞 Call"
+)
+CALL_NO_MENTIONS_MESSAGE: Final[str] = (
+    "📢 Позвала всех, но отмечать пока некого~\n"
+    "Я отмечаю только тех, кого уже видела в чате (сообщения или вход).\n"
+    "Пусть участники напишут пару сообщений или зайдут заново 💕"
+)
 
 
 COMMAND_RULES: Final[str] = "правила"
@@ -297,7 +308,7 @@ BUTTON_STYLE_DANGER: Final[str] = "danger"
 BUTTON_STYLE_SUCCESS: Final[str] = "success"
 BUTTON_STYLE_PRIMARY: Final[str] = "primary"
 BUTTON_STYLES_ENABLED: Final[bool] = (
-    os.getenv("BUTTON_STYLES", "1").strip().lower() not in {"0", "false", "no", "off"}
+    os.getenv("BUTTON_STYLES", "0").strip().lower() not in {"0", "false", "no", "off"}
 )
 
 MARKED_MUTE_DEFAULT_SECONDS: Final[int] = 30 * 60

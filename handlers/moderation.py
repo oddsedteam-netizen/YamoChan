@@ -225,12 +225,14 @@ async def _handle_info(
     profile = await queries.get_user(db, target.user_id)
     chat_user = await queries.get_chat_user(db, chat_id, target.user_id)
     active = await queries.get_active_punishments(db, chat_id, target.user_id)
+    protected = await permissions.is_protected_target(bot, db, chat_id, target.user_id)
     return profile_service.build_user_info_text(
         profile,
         chat_user,
         active,
         target.name,
         target.username,
+        hide_username=protected,
     )
 
 

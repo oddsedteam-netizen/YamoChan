@@ -274,6 +274,20 @@ async def _show_user_card(callback: CallbackQuery, db: Database, user_id: int) -
     await _render(callback, payload[0], payload[1])
 
 
+async def _show_user_complaints(callback: CallbackQuery, db: Database, user_id: int) -> None:
+    """Показать все жалобы конкретного пользователя (из админского профиля)."""
+    profile = await queries.get_user(db, user_id)
+    name = profile.display_name if profile is not None else "Пользователь"
+    stats = await queries.count_complaints_by_status(db, user_id)
+    complaints = await queries.get_complaints(db, user_id=user_id, limit=20)
+    items = [(int(item.id or 0), f"📩 Жалоба #{item.id}") for item in complaints]
+    await _render(
+        callback,
+        complaints_service.build_user_list_text(name, user_id, stats, complaints),
+        inline.admin_user_complaints_keyboard(user_id, items),
+    )
+
+
 async def _show_stats(callback: CallbackQuery, db: Database) -> None:
     """Расширенная статистика с «графиком» активности."""
     now = utcnow()
@@ -293,7 +307,7 @@ async def _show_stats(callback: CallbackQuery, db: Database) -> None:
     profiles = await queries.get_users_by_ids(db, [user_id for user_id, _ in top_user_rows])
     top_users = [
         (
-            profiles[user_id].display_name if user_id in profiles else f"ID {user_id}",
+            profiles[user_id].display_name if user_id in profiles else "Пользователь",
             count,
         )
         for user_id, count in top_user_rows
@@ -322,7 +336,7 @@ async def _show_banned(callback: CallbackQuery, db: Database, page: int = 1) -> 
     items, total, pages = await admin_service.collect_banned(db, page=page)
     page = admin_service.clamp_page(page, pages)
     buttons = [
-        (ban.user_id, profile.display_name if profile else f"ID {ban.user_id}")
+        (ban.user_id, profile.display_name if profile else "Пользователь")
         for ban, profile in items
     ]
     await _render(
@@ -625,6 +639,8 @@ async def _dispatch(
         )
     elif action == "user" and args:
         await _show_user_card(callback, db, first)
+    elif action == "user_complaints" and args:
+        await _show_user_complaints(callback, db, first)
     elif action == "ban_user" and args:
         await _confirm_ban(callback, db, first)
     elif action == "ban_owner" and args:
@@ -641,7 +657,7 @@ async def _dispatch(
         await state.update_data(target_id=first)
         await state.set_state(AdminStates.waiting_user_message)
         profile = await queries.get_user(db, first)
-        name = profile.display_name if profile is not None else f"ID {first}"
+        name = profile.display_name if profile is not None else "Пользователь"
         await _render(
             callback,
             f"📨 Сообщение пользователю {escape_text(name)}\n\n"
@@ -776,7 +792,7 @@ async def _apply_ban(
     """Забанить пользователя в боте, отвязав все его чаты."""
     reason = None if reason_key == "none" else config.ADMIN_BAN_REASONS.get(reason_key)
     profile = await queries.get_user(db, user_id)
-    name = profile.display_name if profile is not None else f"ID {user_id}"
+    name = profile.display_name if profile is not None else "Пользователь"
     actor_id = callback.from_user.id if callback.from_user else None
 
     detached = await admin_service.ban_user_in_bot(
@@ -804,7 +820,7 @@ async def _apply_ban(
 async def _apply_unban(callback: CallbackQuery, db: Database, bot: Bot, user_id: int) -> None:
     """Снять бан в боте и обновить профиль пользователя."""
     profile = await queries.get_user(db, user_id)
-    name = profile.display_name if profile is not None else f"ID {user_id}"
+    name = profile.display_name if profile is not None else "Пользователь"
     actor_id = callback.from_user.id if callback.from_user else None
     removed = await admin_service.unban_user_in_bot(
         bot, db, user_id, actor_id=actor_id, name=name

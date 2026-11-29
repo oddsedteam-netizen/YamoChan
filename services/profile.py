@@ -113,15 +113,16 @@ def display_name(user: Optional[UserProfile], fallback: str = "Незнаком�
 
 
 def public_name(first_name: Optional[str], user_id: Optional[int] = None) -> str:
-    """Имя для публичных сообщений: только ``first_name``, без юзернейма.
+    """Имя для публичных сообщений: только ``first_name``, без юзернейма и ID.
 
     :param first_name: имя из Telegram или из профиля.
-    :param user_id: идентификатор (подставляется, если имени нет).
+    :param user_id: не используется: Telegram-ID в текстах бота не выводится
+        никогда (оставлен для совместимости вызовов).
     """
     clean = (first_name or "").strip()
     if clean:
         return clean
-    return f"ID {user_id}" if user_id else "Незнакомец"
+    return "Участник"
 
 
 def neutral_admin_label() -> str:
@@ -130,8 +131,8 @@ def neutral_admin_label() -> str:
 
 
 def user_label(name: str, user_id: int) -> str:
-    """Жирное имя с HTML-экранированием для текстов бота."""
-    return f"<b>{escape_text(name or f'ID {user_id}')}</b>"
+    """Жирное имя с HTML-экранированием для текстов бота (без Telegram-ID)."""
+    return f"<b>{escape_text(name or 'Участник')}</b>"
 
 
 def build_main_menu_text(guarded_count: int = 0) -> str:
@@ -251,7 +252,6 @@ def build_profile_text(
     parts = [
         "👤 Твой профиль~\n",
         f"📛 Имя: {escape_text(display_name(profile))}",
-        f"🆔 ID: {profile.user_id if profile else 0}",
         f"📊 Репутация: {reputation} {reputation_scale(reputation)}",
         f"💬 Всего сообщений: {format_number(total_messages)}",
         f"🏷 Метки банов: {ban_marks} чатов",
@@ -376,6 +376,8 @@ def build_user_info_text(
     punishments: Sequence[Punishment],
     fallback_name: str,
     username: Optional[str] = None,
+    *,
+    hide_username: bool = False,
 ) -> str:
     """Карточка пользователя для команды ``.инфо``.
 
@@ -384,21 +386,25 @@ def build_user_info_text(
     :param punishments: список активных наказаний в этом чате.
     :param fallback_name: имя из Telegram, если профиля в базе ещё нет.
     :param username: юзернейм из Telegram (если известен).
+    :param hide_username: скрыть ``@username`` — для админов и владельца чата
+        (антидеанон), чтобы карточка не выдавала их публичный ник.
     """
     name = escape_text(display_name(profile, fallback_name))
-    user_id = profile.user_id if profile is not None else (chat_user.user_id if chat_user else 0)
     reputation = profile.reputation if profile is not None else 0
     messages = chat_user.messages_count if chat_user is not None else 0
     warns = chat_user.warns_count if chat_user is not None else 0
     joined = chat_user.joined_at if chat_user is not None else None
 
     handle = username or (profile.username if profile is not None else None)
+    if hide_username:
+        handle_line = "скрыт (администратор)"
+    else:
+        handle_line = "@" + escape_text(handle) if handle else "нет"
     lines = [
         "📋 Информация об участнике~",
         "",
         f"📛 Имя: <b>{name}</b>",
-        f"🔗 Юзернейм: {'@' + escape_text(handle) if handle else 'нет'}",
-        f"🆔 ID: <code>{user_id}</code>",
+        f"🔗 Юзернейм: {handle_line}",
         f"💬 Сообщений в чате: {format_number(messages)}",
         f"⚠️ Предупреждения: {warns}/{config.MAX_WARNS}",
         f"📊 Репутация: {reputation} {reputation_scale(reputation)}",
@@ -629,7 +635,6 @@ def build_join_profile_summary(
     lines = [
         f"📊 <b>Сводка по</b> {user_mention(name, user_id)}:",
         "",
-        f"👤 ID: <code>{user_id}</code>",
         f"⭐ Репутация: {reputation} {reputation_scale(reputation)}",
         "",
         f"💬 Сообщений: {format_number(messages)}",
@@ -763,8 +768,8 @@ def build_antiraid_kick_text(name: str) -> str:
 
 
 def user_mention(name: str, user_id: int) -> str:
-    """HTML-ссылка на пользователя (работает даже без юзернейма)."""
-    return f'<a href="tg://user?id={user_id}">{escape_text(name or f"ID {user_id}")}</a>'
+    """HTML-ссылка на пользователя (работает даже без юзернейма, без ID в тексте)."""
+    return f'<a href="tg://user?id={user_id}">{escape_text(name or "Участник")}</a>'
 
 
 def build_antiraid_menu_text(chat: ChatInfo, settings: dict[str, object]) -> str:
@@ -881,9 +886,7 @@ def build_raid_confirmed_text(
     if suspects:
         for index, (user_id, name, _username) in enumerate(suspects, start=1):
             label = public_name(name, user_id)
-            lines.append(
-                f"{index}. {user_mention(label, user_id)} — ID: <code>{user_id}</code>"
-            )
+            lines.append(f"{index}. {user_mention(label, user_id)}")
     else:
         lines.append("• список пуст — подозрительных уже нет~")
     lines.extend(
@@ -990,8 +993,8 @@ def build_call_header_text(
 ) -> str:
     """Шапка вызова: кто зовёт всех.
 
-    Приватность: если автора нельзя раскрывать (админ или владелец чата),
-    вместо имени подставляется нейтральная подпись «Администрация».
+    Приватность: если автора нельзя раскрывать (админ, владелец чата,
+    анонимный админ), вместо имени подставляется нейтральная подпись «Админ».
 
     :param author_name: имя автора вызова (без ``@``).
     :param author_id: идентификатор автора (``None`` — автор неизвестен).
@@ -1019,19 +1022,25 @@ def build_call_menu_text(chat: ChatInfo, settings: dict[str, object]) -> str:
     delete_messages = bool(settings.get("call_delete_messages"))
     scheduled = len(settings.get("call_scheduled") or [])
     mark = lambda value: "✅" if value else "❌"
+    hint = (
+        ""
+        if enabled
+        else "\n⚠️ Пока режим выключен — команда .калл не отвечает вообще.\n"
+    )
 
     return (
         "📞 <b>Call режим — настройки</b>\n"
         f"{escape_text(chat.display_title)}\n\n"
         "Позволяет одной командой позвать всех\n"
-        "участников чата с любым сообщением~\n\n"
+        "участников чата с любым сообщением~"
+        f"{hint}\n"
         "📊 <b>Текущие настройки:</b>\n"
         f"  🔔 Call режим: {mark(enabled)}\n"
         f"  👑 Отмечать админов: {mark(admins)}\n"
         f"  🎭 Эмодзи вместо имён: {mark(emoji_mode)} (сейчас {escape_text(emoji)})\n"
         f"  🗑 Удалять сообщение команды: {mark(delete_messages)}\n"
         f"  ⏰ Отложенных вызовов: {scheduled}\n\n"
-        "Команды: .калл, .call, /калл, /call\n"
+        "Команды: .калл, .кал, .call, /калл, /call\n"
         "Пример: .калл всем подписаться!"
     )
 
@@ -1233,7 +1242,6 @@ def build_placeholders_help_text() -> str:
     return (
         "Спец-команды:\n"
         f"• {config.NAME_PLACEHOLDER} — имя вошедшего участника\n"
-        f"• {config.ID_PLACEHOLDER} — его ID\n"
         f"• {config.MENTION_PLACEHOLDER} — упоминание участника\n"
         f"• {config.CHAT_PLACEHOLDER} — название чата\n"
         f"• {config.COUNT_PLACEHOLDER} — количество участников"

@@ -319,16 +319,15 @@ async def handle_roleplay(
     :param bot: экземпляр бота (нужен, чтобы распознать админа).
     """
     try:
+        chat_id = message.chat.id
         sender = message.from_user
+        anonymous = await permissions.is_anonymous_admin_sender(bot, chat_id, message)
         if sender is None or sender.is_bot:
-            return
+            if not anonymous:
+                return
 
-        await queries.ensure_user(db, sender.id, sender.username, sender.first_name)
-        sender_profile = await queries.get_user(db, sender.id)
-        sender_name = _profile_name(sender_profile, _user_name(sender))
-
-        settings = await queries.get_chat_settings(db, message.chat.id)
-        resolved = resolve_roleplay(message.chat.id, command.name, settings)
+        settings = await queries.get_chat_settings(db, chat_id)
+        resolved = resolve_roleplay(chat_id, command.name, settings)
         if resolved is None:
             return
         emoji, action, nsfw = resolved
@@ -342,16 +341,25 @@ async def handle_roleplay(
             await message.reply(error or UNKNOWN_TARGET_TEXT)
             return
 
+        sender_id = 0
+        sender_name = ""
         actor_label: Optional[str] = None
-        if bool(settings.get(config.RP_HIDE_ADMINS_KEY, True)):
-            try:
-                admin_ids = await permissions.get_chat_admin_ids(
-                    bot, message.chat.id
-                )
-                if sender.id in admin_ids:
-                    actor_label = config.RP_ADMIN_LABEL
-            except Exception as exc:
-                logger.info("Не удалось проверить админа для РП-команды: %s", exc)
+        if anonymous:
+            # Анонимный админ поста: имени нет по определению — только «Админ».
+            actor_label = config.RP_ADMIN_LABEL
+        elif sender is not None:
+            sender_id = int(sender.id)
+            await queries.ensure_user(db, sender.id, sender.username, sender.first_name)
+            sender_profile = await queries.get_user(db, sender.id)
+            sender_name = _profile_name(sender_profile, _user_name(sender))
+            if bool(settings.get(config.RP_HIDE_ADMINS_KEY, True)):
+                try:
+                    if await permissions.is_hidden_actor(
+                        bot, db, chat_id, sender.id, message
+                    ):
+                        actor_label = config.RP_ADMIN_LABEL
+                except Exception as exc:
+                    logger.info("Не удалось проверить админа для РП-команды: %s", exc)
         if actor_label is not None:
             action = neutral_action(action)
 
@@ -359,7 +367,7 @@ async def handle_roleplay(
             build_action_text(
                 emoji,
                 action,
-                sender.id,
+                sender_id,
                 sender_name,
                 target[0],
                 target[1],
@@ -370,9 +378,9 @@ async def handle_roleplay(
         logger.info(
             "РП-команда «.%s»: %s → %s в чате %s (скрыт автор: %s)",
             command.name,
-            sender.id,
+            sender_id or "аноним",
             target[0],
-            message.chat.id,
+            chat_id,
             "да" if actor_label else "нет",
         )
     except Exception as exc:

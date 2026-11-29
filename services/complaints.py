@@ -165,8 +165,7 @@ def build_list_text(
         lines.extend(
             [
                 f"#{complaint.id} | {admin_service.short_moment(complaint.created_at)}",
-                f"👤 {escape_text(complaint.display_name)} "
-                f"(ID: <code>{complaint.user_id}</code>)",
+                f"👤 {escape_text(complaint.display_name)}",
                 f"📋 {reason_title(complaint.reason)}: "
                 f"{escape_text(preview_of(complaint.description, config.COMPLAINT_LIST_PREVIEW_LENGTH))}",
                 "",
@@ -191,7 +190,7 @@ def build_user_list_text(
     :param complaints: жалобы автора (свежие сверху).
     """
     lines = [
-        f"📩 Жалобы пользователя {escape_text(name)} (ID: <code>{user_id}</code>)",
+        f"📩 Жалобы пользователя {escape_text(name)}",
         "",
         f"Всего: {stats.get('total', 0)} | "
         f"Открытых: {stats.get(config.COMPLAINT_STATUS_OPEN, 0)} | "
@@ -220,8 +219,7 @@ def build_card_text(complaint: Complaint, *, decision: str = "") -> str:
     lines = [
         f"{COMPLAINT_CARD_TITLE} #{complaint.id}",
         "",
-        f"👤 Автор: {escape_text(complaint.display_name)} "
-        f"(ID: <code>{complaint.user_id}</code>)",
+        f"👤 Автор: {escape_text(complaint.display_name)}",
         f"🔗 Username: "
         f"{'@' + escape_text(complaint.user_username) if complaint.user_username else 'скрыт'}",
         f"📌 Категория: {reason_title(complaint.reason)}",
@@ -262,7 +260,6 @@ def build_owner_notification_text(
         f"📩 НОВАЯ ЖАЛОБА #{complaint.id}",
         "",
         f"👤 От: {escape_text(complaint.display_name)} ({handle})",
-        f"🆔 ID: <code>{complaint.user_id}</code>",
         f"📊 Репутация: {reputation} {profile_service.reputation_scale(reputation)}",
         "",
         "💬 Состоит в чатах:",

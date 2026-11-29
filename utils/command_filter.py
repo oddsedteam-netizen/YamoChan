@@ -33,6 +33,7 @@ KNOWN_COMMANDS: Final[frozenset[str]] = frozenset(
     | set(config.ADMIN_COMMANDS)
     | {
         config.COMMAND_SYNC,
+        config.COMMAND_DIAGNOSTICS,
         config.COMMAND_RULES,
         config.COMMAND_GREETING,
         "rules",

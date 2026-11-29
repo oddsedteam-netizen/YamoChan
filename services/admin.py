@@ -404,8 +404,7 @@ def build_chats_list_text(
             [
                 "",
                 f"{index}. {escape_text(chat.display_title)}",
-                f"   👤 Владелец: {escape_text(overview.owner_name)}"
-                f" (ID: {chat.owner_id or '?'})",
+                f"   👤 Владелец: {escape_text(overview.owner_name)}",
                 f"   👥 Участников: {profile_service.format_number(stats.get('members', 0))}",
                 f"   📨 Сообщений: {profile_service.format_number(stats.get('messages', 0))}",
                 f"   🔨 Банов: {stats.get('banned', 0)} | 🤫 Мутов: {stats.get('muted', 0)}",
@@ -436,8 +435,8 @@ def build_chat_card_text(
         "💬 Карточка чата",
         "",
         f"📛 Название: {escape_text(chat.display_title)}",
-        f"🆔 ID: <code>{chat.chat_id}</code>",
-        f"👤 Владелец: {escape_text(owner_name)} (ID: {chat.owner_id or '?'})",
+        f"🗂 ID чата: <code>{chat.chat_id}</code>",
+        f"👤 Владелец: {escape_text(owner_name)}",
         f"👥 Участников: {profile_service.format_number(members)}",
         f"📨 Сообщений всего: {profile_service.format_number(stats.get('messages', 0))}",
         f"📈 За 24ч: {profile_service.format_number(stats.get('daily_messages', 0))} сообщений",
@@ -519,7 +518,7 @@ def build_user_list_text(
     offset = (page - 1) * len(users)
     for index, user in enumerate(users, start=offset + 1):
         lines.append(
-            f"{index}. {escape_text(user.display_name)} (ID: <code>{user.user_id}</code>) — "
+            f"{index}. {escape_text(user.display_name)} — "
             f"реп. {user.reputation}, сообщ. {profile_service.format_number(user.total_messages)}"
         )
     if pages > 1:
@@ -549,7 +548,6 @@ def build_admin_user_profile_text(
         "",
         f"📛 Имя: {escape_text(profile.display_name)}",
         f"🔗 Username: {('@' + escape_text(username)) if profile.username else username}",
-        f"🆔 ID: <code>{profile.user_id}</code>",
         "",
         f"📊 Репутация: {reputation} {profile_service.reputation_scale(reputation)}",
         f"💬 Всего сообщений: {profile_service.format_number(stats.get('total_messages', 0))}",
@@ -589,9 +587,13 @@ def build_admin_user_profile_text(
 
 
 def build_ban_confirm_text(name: str, user_id: int) -> str:
-    """Текст подтверждения бана пользователя в боте."""
+    """Текст подтверждения бана пользователя в боте (без Telegram-ID).
+
+    :param name: имя пользователя для текста.
+    :param user_id: не выводится: идентификатор остаётся только в callback-данных.
+    """
     return (
-        f"🚫 Забанить пользователя {escape_text(name)} (ID: <code>{user_id}</code>)?\n\n"
+        f"🚫 Забанить пользователя {escape_text(name)}?\n\n"
         "Бот запретит ему:\n"
         "• Пользоваться ботом в ЛС\n"
         "• Добавлять бота в свои чаты\n"
@@ -624,11 +626,11 @@ def build_banned_list_text(
 
     offset = (page - 1) * len(items)
     for index, (ban, profile) in enumerate(items, start=offset + 1):
-        name = profile.display_name if profile is not None else f"ID {ban.user_id}"
+        name = profile.display_name if profile is not None else "Пользователь"
         lines.extend(
             [
                 "",
-                f"{index}. {escape_text(name)} (ID: <code>{ban.user_id}</code>)",
+                f"{index}. {escape_text(name)}",
                 f"   📅 Бан: {format_moment(ban.banned_at)}",
                 f"   📝 Причина: {escape_text(ban.display_reason)}",
             ]
@@ -903,7 +905,7 @@ async def detach_chat(
     except Exception:
         logger.error("Не удалось удалить данные чата %s", chat_id, exc_info=True)
 
-    await queries.log_admin_action(db, "detach_chat", chat_id, f"«{chat_title}» (ID {chat_id})")
+    await queries.log_admin_action(db, "detach_chat", chat_id, f"«{chat_title}»")
     logger.warning("Чат %s «%s» отвязан (админ %s).", chat_id, chat_title, actor_id)
     return left
 
@@ -957,7 +959,7 @@ async def ban_user_in_bot(
         db,
         "ban_user",
         user_id,
-        f"{name or ('ID ' + str(user_id))} (ID {user_id}), "
+        f"{name or 'Пользователь'}, "
         f"причина: {reason or 'не указана'}, отвязано чатов: {len(detached)}",
     )
     logger.warning("Пользователь %s забанен в боте (админ %s).", user_id, banned_by)
@@ -981,7 +983,7 @@ async def unban_user_in_bot(
         return False
     await notify_user(bot, user_id, config.ADMIN_UNBANNED_MESSAGE)
     await queries.log_admin_action(
-        db, "unban_user", user_id, f"{name or ('ID ' + str(user_id))} (ID {user_id})"
+        db, "unban_user", user_id, f"{name or 'Пользователь'}"
     )
     return True
 
@@ -993,7 +995,7 @@ async def set_global_ban_flag(db: Database, user_id: int, value: bool) -> None:
         db,
         "global_ban" if value else "global_unban",
         user_id,
-        f"ID {user_id}",
+        "глобальная метка бана",
     )
 
 
@@ -1062,7 +1064,7 @@ async def send_admin_message(
         db,
         "message_user",
         user_id,
-        f"ID {user_id}: {'доставлено' if delivered else 'не доставлено'}",
+        "доставлено" if delivered else "не доставлено",
     )
     logger.info(
         "Админ %s написал пользователю %s: %s",

@@ -147,12 +147,12 @@ class UserProfile:
 
     @property
     def display_name(self) -> str:
-        """Человекочитаемое имя пользователя без юзернейма.
+        """Человекочитаемое имя пользователя без юзернейма и без ID.
 
-        Юзернейм (``@username``) в текстах бота не показывается никогда:
-        это публичный ник, раскрывать его в сообщениях нельзя.
+        Юзернейм (``@username``) и Telegram-ID в текстах бота не показываются
+        никогда: это персональные данные, их нельзя раскрывать в сообщениях.
         """
-        return self.first_name or str(self.user_id)
+        return self.first_name or "Пользователь"
 
     @property
     def mention(self) -> str:
@@ -399,8 +399,8 @@ class Complaint:
 
     @property
     def display_name(self) -> str:
-        """Имя автора жалобы (юзернейм в текстах не показываем)."""
-        return self.user_first_name or f"ID {self.user_id}"
+        """Имя автора жалобы (без юзернейма и без Telegram-ID)."""
+        return self.user_first_name or "Пользователь"
 
     @property
     def is_open(self) -> bool:

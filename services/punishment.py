@@ -77,8 +77,8 @@ class PunishmentResult:
 
 
 def format_target_name(full_name: Optional[str], user_id: int) -> str:
-    """Собрать отображаемое имя цели для текста ответа."""
-    return full_name or f"ID {user_id}"
+    """Собрать отображаемое имя цели для текста ответа (без Telegram-ID)."""
+    return full_name or "Участник"
 
 
 def _reason_line(reason: Optional[str]) -> str:
@@ -434,6 +434,9 @@ async def kick_user(
         None,
         issued_by,
     )
+    # Кик — одномоментное действие: запись остаётся в истории, но активным
+    # наказанием не считается (иначе он «висит» в профиле как бессрочный).
+    await queries.deactivate_punishments(db, chat_id, user_id, config.TYPE_KICK)
     await queries.set_member_presence(db, chat_id, user_id, False)
     await queries.set_user_banned(db, chat_id, user_id, False)
 
@@ -449,6 +452,10 @@ async def release_expired(
     punishments: list[Punishment],
 ) -> list[str]:
     """Снять истёкшие наказания в Telegram и обновить локальное состояние.
+
+    Снимаются только те типы наказаний, срок которых действительно истёк:
+    раньше здесь деактивировались ВСЕ записи участника, из-за чего вместе с
+    истёкшим баном пропадал учёт действующего мута (и наоборот).
 
     :returns: список типов снятых наказаний (``ban``/``mute``).
     """
@@ -471,10 +478,21 @@ async def release_expired(
         except Exception:
             logger.error("Ошибка автоматического снятия мута %s", user_id, exc_info=True)
 
-    await queries.deactivate_punishments(db, chat_id, user_id)
-    await queries.set_user_banned(db, chat_id, user_id, False)
-    await queries.set_user_muted(db, chat_id, user_id, False)
-    await queries.remove_ban_mark(db, user_id, chat_id)
+    for kind in (config.TYPE_BAN, config.TYPE_MUTE):
+        if kind in kinds:
+            await queries.deactivate_punishments(db, chat_id, user_id, kind)
+
+    # Флаги выставляем по фактическому состоянию, а не «сбрасываем всё».
+    active_ban = await queries.get_active_punishment(
+        db, chat_id, user_id, config.TYPE_BAN
+    )
+    active_mute = await queries.get_active_punishment(
+        db, chat_id, user_id, config.TYPE_MUTE
+    )
+    await queries.set_user_banned(db, chat_id, user_id, active_ban is not None)
+    await queries.set_user_muted(db, chat_id, user_id, active_mute is not None)
+    if active_ban is None:
+        await queries.remove_ban_mark(db, user_id, chat_id)
     return released
 
 

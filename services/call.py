@@ -12,7 +12,7 @@
     * бот НИКОГДА не отмечает самого себя, владельца чата и автора вызова;
     * имена администраторов не раскрываются публично: если админы не
       исключаются настройкой, их имена заменяются нейтральной подписью
-      «Администрация» (но лучше — исключать их совсем);
+      «Админ» (но лучше — исключать их совсем);
     * в текстах бота нет ``@username``: только ``first_name`` внутри ссылки
       ``tg://user?id=…`` или эмодзи-заглушка.
 
@@ -28,7 +28,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import Message
 
 import config
@@ -38,6 +38,7 @@ from database.models import escape_text
 from services import permissions as permissions_service
 from services import profile as profile_service
 from services import richtext, time_parser
+from utils import html_utils
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,9 @@ async def is_call_allowed(
     """Разрешён ли вызов: включён ли режим и кому он доступен.
 
     Проверки по порядку:
-        * режим выключен в чате → ``(False, "")``: бот молчит;
+        * режим выключен в чате → ``(False, "")`` для обычных участников
+          (бот молчит) и ``(False, причина)`` для администраторов/владельца,
+          чтобы не приходилось гадать, почему ``.калл`` не отвечает;
         * включён ``call_admins_only`` и автор не админ (в том числе не
           анонимный) → ``(False, причина)``: отвечаем текстом-отказом.
 
@@ -87,7 +90,20 @@ async def is_call_allowed(
     :returns: пара ``(можно_вызывать, причина_отказа)``.
     """
     if not bool(settings.get("call_enabled")):
-        logger.info("Call режим выключен в чате %s — команда проигнорирована.", chat_id)
+        logger.warning(
+            "Call режим выключен в чате %s — команда .калл проигнорирована "
+            "(включи его в меню настроек чата: 📞 Call).",
+            chat_id,
+        )
+        if user_id is not None:
+            try:
+                is_admin = await permissions_service.is_admin_or_anon(
+                    bot, chat_id, user_id, message
+                )
+            except Exception:
+                is_admin = False
+            if is_admin:
+                return False, config.CALL_DISABLED_MESSAGE
         return False, ""
 
     if bool(settings.get(config.CALL_ADMINS_ONLY_KEY)):
@@ -143,10 +159,64 @@ def scheduled_content(entry: Mapping[str, Any]) -> richtext.RichContent:
 def split_batches(
     items: Sequence[str],
     size: int = config.CALL_BATCH_SIZE,
+    limit: int = config.CALL_MESSAGE_LIMIT,
 ) -> list[list[str]]:
-    """Разбить упоминания на пачки (Telegram не любит больше ~50 в тексте)."""
+    """Разбить упоминания на пачки — и по количеству, и по длине текста.
+
+    Telegram отклоняет сообщения длиннее 4096 символов, поэтому одной
+    проверки «не больше 50 упоминаний» мало: длинные имена и эмодзи легко
+    переполняют лимит, и тогда вызов не уходил вообще.
+    """
     step = max(1, int(size))
-    return [list(items[index : index + step]) for index in range(0, len(items), step)]
+    batches: list[list[str]] = []
+    current: list[str] = []
+    used = 0
+    for item in items:
+        item_len = _utf16_len(item) + 1
+        if current and (len(current) >= step or used + item_len > limit):
+            batches.append(current)
+            current = []
+            used = 0
+        current.append(item)
+        used += item_len
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _utf16_len(text: str) -> int:
+    """Длина строки в UTF-16-единицах — так её считает Telegram."""
+    return sum(2 if ord(char) > 0xFFFF else 1 for char in text)
+
+
+async def _send_html_call(
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    thread_id: Optional[int],
+) -> None:
+    """Отправить текст вызова, откатившись к обычному тексту при отказе разметки."""
+    try:
+        await bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode=ParseMode.HTML,
+            message_thread_id=thread_id,
+        )
+        return
+    except TelegramBadRequest as exc:
+        if not html_utils.is_parse_error(exc):
+            raise
+        logger.warning(
+            "Telegram отверг разметку вызова в чате %s — отправляю обычным текстом: %s",
+            chat_id,
+            exc,
+        )
+    await bot.send_message(
+        chat_id=chat_id,
+        text=html_utils.plain_text(text),
+        message_thread_id=thread_id,
+    )
 
 
 async def admin_ids(bot: Bot, chat_id: int) -> set[int]:
@@ -239,6 +309,9 @@ async def send_call(
     author_name: Optional[str] = None,
     settings: Optional[dict[str, Any]] = None,
     content: Optional[richtext.RichContent] = None,
+    thread_id: Optional[int] = None,
+    empty_notice: bool = True,
+    message: Optional[Message] = None,
 ) -> int:
     """Отправить вызов в чат и вернуть число отправленных сообщений.
 
@@ -251,7 +324,7 @@ async def send_call(
 
     Приватность: бот не отмечает себя, владельца и автора вызова; админы
     исключаются настройкой, а если она оставляет их в списке — шапка вызова
-    для админа/владельца становится нейтральной («Администрация»).
+    для админа/владельца/анонимного админа становится нейтральной («Админ»).
 
     :param bot: экземпляр бота.
     :param db: соединение с базой данных.
@@ -261,6 +334,10 @@ async def send_call(
     :param author_name: имя автора для шапки.
     :param settings: настройки чата (если уже прочитаны).
     :param content: текст с форматированием/фото для отдельного сообщения.
+    :param thread_id: тема форума, в которую отправлять вызов (если есть).
+    :param empty_notice: подсказать, если отмечать пока некого.
+    :param message: сообщение с командой — нужно, чтобы распознать анонимного
+        администратора и не раскрыть автора.
     """
     settings = settings or await queries.get_chat_settings(db, chat_id)
     mention_admins = bool(settings.get("call_mention_admins", True))
@@ -275,12 +352,16 @@ async def send_call(
     mentions = await collect_mentions(bot, db, chat_id, settings, excluded=excluded)
     batches = split_batches(mentions) or [[]]
 
-    admin_ids = await permissions_service.get_chat_admin_ids(bot, chat_id)
-    owner_id = await _owner_id_safe(bot, db, chat_id)
-    hide_author = bool(author_id) and (
-        int(author_id) in admin_ids
-        or (owner_id is not None and int(author_id) == int(owner_id))
-    )
+    hide_author = False
+    if author_id is not None:
+        try:
+            hide_author = await permissions_service.is_hidden_actor(
+                bot, db, chat_id, author_id, message
+            )
+        except Exception:
+            logger.error(
+                "Не удалось проверить автора вызова в чате %s", chat_id, exc_info=True
+            )
     header = profile_service.build_call_header_text(author_name, author_id, neutral=hide_author)
     body_text = escape_text(text) if text else ""
 
@@ -301,7 +382,7 @@ async def send_call(
         if not body:
             continue
         try:
-            await bot.send_message(chat_id=chat_id, text=body, parse_mode=ParseMode.HTML)
+            await _send_html_call(bot, chat_id, body, thread_id)
             sent += 1
         except TelegramAPIError as exc:
             logger.error("Не удалось отправить вызов в чат %s: %s", chat_id, exc)
@@ -309,6 +390,16 @@ async def send_call(
         except Exception:
             logger.error("Неожиданная ошибка вызова в чате %s", chat_id, exc_info=True)
             break
+
+    if not mentions and sent and empty_notice:
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=config.CALL_NO_MENTIONS_MESSAGE,
+                message_thread_id=thread_id,
+            )
+        except Exception as exc:
+            logger.info("Не удалось показать подсказку о пустом списке вызова: %s", exc)
 
     logger.info(
         "Вызов в чате %s: участников %s, сообщений %s (автор %s, скрыто %s).",
@@ -414,7 +505,7 @@ async def _run_scheduled(
             logger.info("Отложенный вызов в чате %s пропущен: Call режим выключен.", chat_id)
         else:
             profile = await queries.get_user(db, author_id) if author_id else None
-            name = profile.display_name if profile is not None else f"ID {author_id}"
+            name = profile.display_name if profile is not None else "Владелец чата"
             await send_call(
                 bot,
                 db,

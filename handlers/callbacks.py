@@ -34,8 +34,8 @@ router: Final[Router] = Router(name="callbacks")
 
 TOGGLE_KEYS: Final[dict[str, str]] = {
     "nsfw": "nsfw_commands",
-    "antiraid": "antiraid",
-    "call": "call_mode",
+    "antiraid": "antiraid_enabled",
+    "call": "call_enabled",
     "service": config.DELETE_SERVICE_MESSAGES_KEY,
 }
 

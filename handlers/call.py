@@ -59,6 +59,8 @@ def parse_call(text: Optional[str]) -> Optional[ParsedCall]:
 
     Команда работает с префиксом ``.``, ``/``, ``!`` и без него, поэтому
     ``.калл``, ``!call`` и просто ``калл`` — равнозначные варианты.
+    Принимаются и частые опечатки (``.кал``, ``.кол``) — они перечислены
+    в :data:`config.CALL_COMMANDS`.
 
     :param text: например ``".калл всем подписаться!"``, ``"/call привет"``
         или ``"калл"``.
@@ -77,8 +79,8 @@ class CallFilter(BaseFilter):
     """Фильтр: сообщение является командой вызова."""
 
     async def __call__(self, message: Message) -> Any:
-        """Разобрать текст и передать команду в хендлер."""
-        parsed = parse_call(message.text)
+        """Разобрать текст (или подпись) и передать команду в хендлер."""
+        parsed = parse_call(message.text or message.caption)
         if parsed is None:
             return False
         return {"call_command": parsed}
@@ -113,8 +115,14 @@ async def handle_call(
             return
 
         author_name: Optional[str] = author.full_name if author is not None else None
-        if author is not None:
+        if author is not None and not author.is_bot:
             await queries.ensure_user(db, author.id, author.username, author.first_name)
+
+        thread_id = (
+            message.message_thread_id
+            if getattr(message, "is_topic_message", False)
+            else None
+        )
 
         if settings.get("call_delete_messages"):
             try:
@@ -130,9 +138,13 @@ async def handle_call(
             author_id=author_id,
             author_name=author_name,
             settings=settings,
+            thread_id=thread_id,
+            message=message,
         )
         if sent == 0:
-            await message.answer("Не получилось никого позвать~ Проверь мои права 🙏")
+            await message.answer(
+                "Не получилось никого позвать~ Проверь, что я админ в чате 🙏"
+            )
     except Exception as exc:
         error_handler.log_exception("команде вызова", exc)
         await error_handler.notify_user_softly(message)
@@ -328,11 +340,12 @@ async def on_call_callbacks(
         action = parts[1] if len(parts) > 1 else ""
 
         index = -1
-        if action == "cancel_scheduled" and len(parts) >= 4:
+        chat_id = 0
+        if len(parts) >= 4:
             chat_id = _chat_id_from(parts[-2])
             if parts[-1].lstrip("-").isdigit():
                 index = int(parts[-1])
-        else:
+        elif parts:
             chat_id = _chat_id_from(parts[-1])
         logger.info("Кнопка Call %s (чат %s, индекс %s)", callback.data, chat_id, index)
 

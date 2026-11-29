@@ -215,6 +215,36 @@ async def set_chat_owner(
     )
 
 
+ALIASED_SETTING_KEYS: Final[dict[str, str]] = {
+    "antiraid_enabled": "antiraid",
+    "call_enabled": "call_mode",
+    "greeting_enabled": "welcome_enabled",
+}
+
+
+def resolve_aliased_flag(
+    settings: Mapping[str, Any],
+    key: str,
+    alias: str,
+) -> bool:
+    """Прочитать флаг настройки с учётом старого имени ключа.
+
+    Значение считается включённым, если включён **любой** из двух ключей:
+    так чаты, у которых режим был включён старой версией бота (она писала
+    ``call_mode``/``antiraid``/``welcome_enabled``), продолжают работать
+    после обновления и не «залипают» в выключенном состоянии.
+
+    :param settings: настройки чата (слитые или сохранённые).
+    :param key: актуальное имя настройки.
+    :param alias: старое имя настройки.
+    """
+
+    def _flag(name: str) -> bool:
+        return bool(settings.get(name))
+
+    return _flag(key) or _flag(alias)
+
+
 async def get_chat_settings(db: Database, chat_id: int) -> dict[str, Any]:
     """Вернуть настройки чата с подстановкой значений по умолчанию."""
     chat = await get_chat(db, chat_id)
@@ -222,12 +252,10 @@ async def get_chat_settings(db: Database, chat_id: int) -> dict[str, Any]:
     stored = chat.settings if chat is not None else {}
     if stored:
         settings.update(stored)
-    if "antiraid_enabled" not in (stored or {}):
-        settings["antiraid_enabled"] = bool(settings.get("antiraid"))
-    settings["antiraid"] = bool(settings.get("antiraid_enabled"))
-    if "call_enabled" not in (stored or {}):
-        settings["call_enabled"] = bool(settings.get("call_mode"))
-    settings["call_mode"] = bool(settings.get("call_enabled"))
+    for key, alias in ALIASED_SETTING_KEYS.items():
+        value = resolve_aliased_flag(settings, key, alias)
+        settings[key] = value
+        settings[alias] = value
     commands = dict(config.DEFAULT_CHAT_SETTINGS["commands"])
     stored_commands = settings.get("commands")
     if isinstance(stored_commands, dict):
@@ -267,11 +295,28 @@ async def save_chat_settings(db: Database, chat_id: int, settings: dict[str, Any
 
 
 async def update_chat_setting(db: Database, chat_id: int, key: str, value: Any) -> dict[str, Any]:
-    """Изменить одну настройку чата и вернуть актуальный словарь настроек."""
-    settings = await get_chat_settings(db, chat_id)
-    settings[key] = value
-    await save_chat_settings(db, chat_id, settings)
-    return settings
+    """Изменить одну настройку чата и вернуть актуальный словарь настроек.
+
+    Сохраняются только реальные ключи настроек: раньше сюда попадал весь
+    «слитый» словарь вместе с вычисляемыми дублями (``call_mode``,
+    ``disabled_mod_commands`` и т.п.), из-за чего в JSON чата навсегда
+    залипали устаревшие значения. Теперь пишем ключ (и его старое имя-дубль),
+    а вычисляемые значения собираются заново при чтении.
+    """
+    chat = await get_chat(db, chat_id)
+    if chat is None:
+        chat = await ensure_chat(db, chat_id)
+    stored: dict[str, Any] = dict(chat.settings or config.DEFAULT_CHAT_SETTINGS)
+    stored[key] = value
+    alias = ALIASED_SETTING_KEYS.get(key)
+    if alias:
+        stored[alias] = value
+    else:
+        for main_key, alias_key in ALIASED_SETTING_KEYS.items():
+            if key == alias_key:
+                stored[main_key] = value
+    await save_chat_settings(db, chat_id, stored)
+    return await get_chat_settings(db, chat_id)
 
 
 async def get_chats_with_quiet_hours(db: Database) -> list[int]:
@@ -519,7 +564,10 @@ async def get_owner_chats(db: Database, owner_id: int) -> list[ChatInfo]:
 
 
 async def get_active_chat_members(db: Database, chat_id: int) -> list[ChatUser]:
-    """Участники чата, которых можно звать: не забанены в этом чате.
+    """Участники чата, которых можно звать: в чате и не забанены.
+
+    Участники, которые вышли (``is_member = 0``), в список не попадают:
+    иначе ``.калл`` отмечал бы людей, которых в чате уже нет.
 
     :param db: соединение с базой данных.
     :param chat_id: идентификатор чата.
@@ -527,7 +575,7 @@ async def get_active_chat_members(db: Database, chat_id: int) -> list[ChatUser]:
     rows = await db.fetch_all(
         """
         SELECT * FROM chat_users
-         WHERE chat_id = ? AND is_banned = 0
+         WHERE chat_id = ? AND is_banned = 0 AND is_member = 1
          ORDER BY messages_count DESC
         """,
         (chat_id,),

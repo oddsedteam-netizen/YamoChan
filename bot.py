@@ -2,7 +2,7 @@
 
 Запуск::
 
-    python -m yamochan.bot
+    python bot.py
 
 Модуль делает всё, чтобы бот не падал:
     * подключает базу данных с retry-логикой и создаёт таблицы;
@@ -425,7 +425,8 @@ async def main() -> int:
         stop_event.set()
         try:
             await join_queue_service.join_queue.drain(timeout=5.0)
-            await service_cleanup_service.service_cleanup.drain(bot, timeout=3.0)
+            if bot is not None:
+                await service_cleanup_service.service_cleanup.drain(bot, timeout=3.0)
         except Exception:
             logger.error("Не удалось дождаться фоновых очередей", exc_info=True)
         service_cleanup_service.service_cleanup.stop()
