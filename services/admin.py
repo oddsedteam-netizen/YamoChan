@@ -37,7 +37,10 @@ from database.models import (
     utcnow,
 )
 from services import profile as profile_service, richtext
-from utils import telegram
+# Важно: именно `import utils.telegram as telegram`, а не `from utils import
+# telegram` — иначе сборка хостинга принимает локальный модуль за пакет
+# python-telegram-bot и требует его установки.
+import utils.telegram as telegram
 
 logger = logging.getLogger(__name__)
 

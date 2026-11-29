@@ -17,6 +17,8 @@
       участников, антирейд, антиспам, служебные сообщения);
     * :mod:`yamochan.handlers.rules` — правила чата, приветствие новичков,
       инлайн-кнопки приветствия и превентивные муты помеченным;
+    * :mod:`yamochan.handlers.self_info` — команда ``.яинфо``: карточка
+      профиля того, кто её вызвал;
     * :mod:`yamochan.handlers.faq` — гайд FAQ по разделам бота;
     * :mod:`yamochan.handlers.callbacks` — все инлайн-кнопки.
 """
@@ -37,5 +39,6 @@ __all__ = [
     "roleplay",
     "rp_custom",
     "rules",
+    "self_info",
     "start",
 ]

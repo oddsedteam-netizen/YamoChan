@@ -142,6 +142,7 @@ def check_quiet_hours_logic() -> None:
 
 def check_rp_logic() -> None:
     """Проверить антидеанон админов и нормализацию действия."""
+    import config
     from handlers import roleplay as rp
 
     check("neutral_action('пнул(а)')", rp.neutral_action("пнул(а)") == "пнул")
@@ -159,6 +160,42 @@ def check_rp_logic() -> None:
     )
     normal_line = rp.build_action_text("🦵", "пнул(а)", 1, "Вася", 2, "Петя")
     check("обычная строка содержит автора", "Вася" in normal_line, normal_line)
+
+    check("команда .погладить на месте", "погладить" in rp.NORMAL_RP_COMMANDS)
+    names = list(rp.NORMAL_RP_COMMANDS) + list(rp.NSFW_RP_COMMANDS)
+    reserved = (
+        set(config.MODERATION_COMMANDS)
+        | set(config.CALL_COMMANDS)
+        | set(config.ADMIN_COMMANDS)
+        | {
+            config.COMMAND_SYNC,
+            config.COMMAND_DIAGNOSTICS,
+            config.COMMAND_ME_INFO,
+            config.COMMAND_RULES,
+            config.COMMAND_GREETING,
+            "rules",
+            "greeting",
+        }
+    )
+    check(
+        "РП-команды: имена уникальны",
+        len(names) == len(set(names)),
+        f"{len(names)} записей, {len(set(names))} уникальных",
+    )
+    check(
+        "РП-команды не конфликтуют с остальными командами",
+        not (set(names) & reserved),
+        ", ".join(sorted(set(names) & reserved)),
+    )
+    check(
+        "у всех РП-команд есть эмодзи и действие",
+        all(emoji and action for emoji, action in rp.RP_COMMANDS.values()),
+    )
+    check(
+        "обычных РП-команд больше 90",
+        len(rp.NORMAL_RP_COMMANDS) >= 90,
+        str(len(rp.NORMAL_RP_COMMANDS)),
+    )
 
 
 def check_service_cleanup() -> None:
@@ -244,6 +281,7 @@ def check_imports() -> None:
         "handlers.quiet_hours",
         "handlers.callbacks",
         "handlers.rules",
+        "handlers.self_info",
         "handlers.call",
         "handlers.moderation",
         "handlers.admin_panel",
@@ -361,6 +399,28 @@ def check_privacy() -> None:
         "антидеанон: .инфо скрывает @username админа",
         "secret_login" not in hidden_info and "скрыт" in hidden_info,
         hidden_info,
+    )
+    admin_self = profile_service.build_self_info_text(
+        profile, chat_user, {}, [], "Тестовый", "secret_login", is_admin=True
+    )
+    check(
+        "антидеанон: .яинфо скрывает имя и @username админа",
+        "Тестовый" not in admin_self
+        and "secret_login" not in admin_self
+        and str(user_id) not in admin_self
+        and "АДМИН" in admin_self
+        and "Репутация" in admin_self,
+        admin_self,
+    )
+    self_card = profile_service.build_self_info_text(
+        profile, chat_user, {}, [], "Тестовый", "login"
+    )
+    check(
+        ".яинфо: обычный профиль содержит имя и статистику",
+        "Тестовый" in self_card
+        and "Репутация" in self_card
+        and str(user_id) not in self_card,
+        self_card,
     )
 
 

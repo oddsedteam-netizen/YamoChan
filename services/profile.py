@@ -160,6 +160,15 @@ def build_main_menu_text(guarded_count: int = 0) -> str:
 
 
 CHANGELOG: Final[dict[str, str]] = {
+    "1.3.0": (
+        "• Больше РП-команд: нежность, забота, угощения, игры и дружба — "
+        "всего почти 100 обычных команд.\n"
+        "• Новая команда .яинфо в чате: показывает твой профиль и статистику.\n"
+        "• Для администраторов .яинфо скрывает имя и @юзернейм — остаются "
+        "плашка «АДМИН» и статистика.\n"
+        "• Сборка на хостинге больше не путает локальный utils.telegram "
+        "с python-telegram-bot."
+    ),
     "1.1.0": (
         "• Приветствие больше не теряется: вход ловится двумя каналами "
         "(служебное сообщение и смена статуса участника), а повторы при отказе.\n"
@@ -207,6 +216,7 @@ def build_capabilities_text() -> str:
         f"• .{config.COMMAND_DIAGNOSTICS} — почему не работает бот в этом чате\n\n"
         "📊 Профили:\n"
         "• Автоматическое создание профилей\n"
+        "• .яинфо — свой профиль и статистика в чате\n"
         "• Отслеживание репутации\n"
         "• Глобальные метки банов\n\n"
         "🛡 Защита:\n"
@@ -427,6 +437,83 @@ def build_user_info_text(
     if chat_user is not None and not chat_user.is_member:
         lines.append("")
         lines.append("🚪 Сейчас участника нет в чате.")
+    return "\n".join(lines)
+
+
+def build_self_info_text(
+    profile: Optional[UserProfile],
+    chat_user: Optional[ChatUser],
+    stats: dict[str, int],
+    punishments: Sequence[Punishment],
+    fallback_name: str,
+    username: Optional[str] = None,
+    *,
+    is_admin: bool = False,
+) -> str:
+    """Карточка профиля для команды ``.яинфо`` — профиль того, кто её вызвал.
+
+    Для администраторов (включая владельца и анонимных) карточка не раскрывает
+    ни имя, ни ``@username``, ни Telegram-ID: остаются плашка «АДМИН» и
+    статистика. Это продолжает правило антидеанона, которое уже действует в
+    РП-командах и Call-режиме.
+
+    :param profile: глобальный профиль пользователя (может отсутствовать).
+    :param chat_user: локальная статистика в этом чате (может отсутствовать).
+    :param stats: результат :func:`queries.get_user_global_stats`.
+    :param punishments: активные наказания в этом чате.
+    :param fallback_name: имя из Telegram, если профиля в базе ещё нет.
+    :param username: юзернейм из Telegram (только для обычных участников).
+    :param is_admin: скрыть личность автора и показать плашку «АДМИН».
+    """
+    reputation = int(stats.get("reputation", profile.reputation if profile else 0))
+    total_messages = int(
+        stats.get("total_messages", profile.total_messages if profile else 0)
+    )
+    ban_marks = int(stats.get("ban_marks", len(profile.ban_marks) if profile else 0))
+    messages = chat_user.messages_count if chat_user is not None else 0
+    warns = chat_user.warns_count if chat_user is not None else 0
+    joined = chat_user.joined_at if chat_user is not None else None
+
+    if is_admin:
+        lines = [
+            config.ME_INFO_ADMIN_BADGE,
+            "👤 Профиль администратора скрыт~",
+            "",
+        ]
+    else:
+        name = escape_text(display_name(profile, fallback_name))
+        handle = username or (profile.username if profile is not None else None)
+        handle_line = "@" + escape_text(handle) if handle else "нет"
+        lines = [
+            "📋 Твой профиль~",
+            "",
+            f"📛 Имя: <b>{name}</b>",
+            f"🔗 Юзернейм: {handle_line}",
+            "",
+        ]
+
+    lines.extend(
+        [
+            f"📊 Репутация: {reputation} {reputation_scale(reputation)}",
+            f"💬 Сообщений в чате: {format_number(messages)}",
+            f"🌍 Сообщений всего: {format_number(total_messages)}",
+            f"⚠️ Предупреждения: {warns}/{config.MAX_WARNS}",
+            f"🏷 Метки банов: {ban_marks} чатов",
+            f"📅 В чате с: {format_moment(joined)}",
+        ]
+    )
+
+    if punishments:
+        lines.extend(["", "🚷 Активные наказания:"])
+        for punishment in punishments:
+            reason = escape_text(punishment.reason) if punishment.reason else "не указана"
+            lines.append(
+                f"• {punishment.type_title}: {format_left(punishment.expires_at)} "
+                f"(причина: {reason})"
+            )
+    else:
+        lines.extend(["", "✨ Активных наказаний нет~ Молодец!"])
+
     return "\n".join(lines)
 
 

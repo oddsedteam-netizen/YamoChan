@@ -45,7 +45,11 @@ UNKNOWN_COMMAND_PREFIXES: Final[tuple[str, ...]] = command_filter.COMMAND_PREFIX
 
 KNOWN_GROUP_COMMANDS: Final[frozenset[str]] = frozenset(
     set(config.MODERATION_COMMANDS)
-    | {config.COMMAND_SYNC, config.COMMAND_DIAGNOSTICS}
+    | {
+        config.COMMAND_SYNC,
+        config.COMMAND_DIAGNOSTICS,
+        config.COMMAND_ME_INFO,
+    }
 )
 
 

@@ -44,6 +44,7 @@ from handlers import (
     roleplay,
     rp_custom,
     rules,
+    self_info,
     start,
 )
 from services import call as call_service
@@ -191,6 +192,7 @@ def build_dispatcher(db: Database) -> Dispatcher:
     dispatcher.include_router(quiet_hours.router)
     dispatcher.include_router(start.router)
     dispatcher.include_router(diagnostics.router)
+    dispatcher.include_router(self_info.router)
     dispatcher.include_router(moderation.router)
     dispatcher.include_router(faq.router)
     dispatcher.include_router(callbacks.router)

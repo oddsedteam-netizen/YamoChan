@@ -34,6 +34,7 @@ KNOWN_COMMANDS: Final[frozenset[str]] = frozenset(
     | {
         config.COMMAND_SYNC,
         config.COMMAND_DIAGNOSTICS,
+        config.COMMAND_ME_INFO,
         config.COMMAND_RULES,
         config.COMMAND_GREETING,
         "rules",

@@ -27,7 +27,7 @@ load_dotenv(dotenv_path=LOCAL_ENV_FILE, override=True)
 
 BOT_TOKEN: Final[str] = os.getenv("BOT_TOKEN", "").strip()
 BOT_NAME: Final[str] = "YamoChan"
-BOT_VERSION: Final[str] = "1.2.1"
+BOT_VERSION: Final[str] = "1.3.0"
 
 DB_PATH: Final[Path] = Path(
     os.getenv("DB_PATH", str(BASE_DIR / "data" / "yamochan.db"))
@@ -160,6 +160,7 @@ COMMAND_INFO: Final[str] = "инфо"
 COMMAND_OPEN: Final[str] = "открыть"
 COMMAND_SYNC: Final[str] = "синк"
 COMMAND_DIAGNOSTICS: Final[str] = "диагностика"
+COMMAND_ME_INFO: Final[str] = "яинфо"
 
 MODERATION_COMMANDS: Final[tuple[str, ...]] = (
     COMMAND_BAN,
@@ -362,6 +363,11 @@ QUIET_HOURS_CHECK_INTERVAL: Final[int] = 30
 WEEKDAY_TITLES: Final[tuple[str, ...]] = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
 RP_ADMIN_LABEL: Final[str] = "Админ"
+ME_INFO_ADMIN_BADGE: Final[str] = "🛡 <b>АДМИН</b>"
+ME_INFO_ANON_ADMIN_TEXT: Final[str] = (
+    "🛡 <b>АДМИН</b>\n\n"
+    "У анонимного администратора нет личного профиля~ Чат под защитой 💕"
+)
 RP_HIDE_ADMINS_KEY: Final[str] = "rp_hide_admins"
 CUSTOM_RP_COMMANDS_KEY: Final[str] = "custom_rp_commands"
 MAX_CUSTOM_RP_COMMANDS: Final[int] = 30
