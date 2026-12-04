@@ -6,10 +6,12 @@
     * :data:`NORMAL_RP_COMMANDS` и :data:`NSFW_RP_COMMANDS` — словари
       ``"команда": ("эмодзи", "действие")``;
     * :class:`RoleplayFilter` — разбирает текст и пускает дальше только
-      известные RP-команды (они работают лишь с префиксом ``.``, ``/`` или
-      ``!``: без префикса обычная речь вроде «я обнял её» командой не считается);
+      известные RP-команды: с префиксом ``.``/``/``/``!`` — всегда, без
+      префикса — только если команда стоит первым словом и у действия есть
+      цель (реплай, ``@юзернейм`` или ID). Так «я обнял её» командой не
+      становится, а «погладить @user» работает;
     * один хендлер отвечает за все команды и работает по реплаю,
-      ``@юзернейму`` или ID цели;
+      ``@юзернейму`` или ID цели; текст после цели уходит комментарием;
     * ``.рп`` (``/рп``, ``!рп`` и просто «рп») присылает список всех команд
       свёрнутой цитатой — за него отвечает :func:`handle_rp_list`;
     * NSFW-команды включаются настройкой чата ``nsfw_commands``.
@@ -192,34 +194,87 @@ class ParsedRoleplay:
 
     name: str
     args: list[str]
+    tail: str = ""
+    prefixed: bool = False
 
 
-def parse_roleplay(text: Optional[str]) -> Optional[ParsedRoleplay]:
+def split_target_token(tail: str) -> tuple[str, str]:
+    """Отделить первый токен (возможную цель) от остального текста.
+
+    :param tail: текст после имени команды.
+    :returns: пара ``(первый_токен, остаток)``; остаток — это комментарий.
+    """
+    text = (tail or "").strip()
+    if not text:
+        return "", ""
+    head, rest = command_filter.split_head(text)
+    return head, rest.strip()
+
+
+def is_target_token(token: str) -> bool:
+    """Похож ли токен на цель: ``@юзернейм`` или числовой ID."""
+    candidate = (token or "").strip().lstrip("(").rstrip("),.!~")
+    if not candidate:
+        return False
+    return candidate.startswith("@") or candidate.lstrip("-").isdigit()
+
+
+def has_target(message: Message, tail: str) -> bool:
+    """Есть ли у команды цель: реплай, ``@юзернейм`` или ID.
+
+    Без префикса РП-команда срабатывает только когда цель видно сразу —
+    иначе обычное слово вроде «кофе» превращалось бы в действие бота.
+    """
+    if message.reply_to_message is not None:
+        return True
+    token, _ = split_target_token(tail)
+    return is_target_token(token)
+
+
+def parse_roleplay(
+    text: Optional[str],
+    *,
+    allow_plain: bool = False,
+) -> Optional[ParsedRoleplay]:
     """Разобрать текст сообщения в RP-команду.
 
-    RP-команды работают только с префиксом (``.обнять``, ``/обнять``,
-    ``!обнять``): без префикса обычная речь («я обнял её») срабатывала бы
-    как команда.
+    С префиксом (``.обнять``, ``/обнять``, ``!обнять``) команда работает
+    всегда. Без префикса — только если это **первое слово** сообщения и
+    ``allow_plain=True``; цель (реплай/``@``/ID) дополнительно проверяет
+    фильтр. Так «я обнял её» командой не становится.
 
-    :param text: например ``".обнять @user"`` или ``"!69 5"``.
-    :returns: :class:`ParsedRoleplay` или ``None``, если это не RP-команда.
+    :param text: текст сообщения (или подпись).
+    :param allow_plain: разрешить распознавание без префикса.
     """
-    command = command_filter.split_command(text, require_prefix=True)
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    prefixed = raw[0] in command_filter.COMMAND_PREFIXES
+    if not prefixed and not allow_plain:
+        return None
+    command = command_filter.split_command(raw)
     if command is None:
         return None
     name, tail = command
     if name not in RP_COMMANDS:
         return None
-    return ParsedRoleplay(name=name, args=[part for part in tail.split() if part])
+    return ParsedRoleplay(
+        name=name,
+        args=[part for part in tail.split() if part],
+        tail=tail,
+        prefixed=prefixed,
+    )
 
 
 class RoleplayFilter(BaseFilter):
     """Фильтр: сообщение является РП-командой (встроенной или своей).
 
-    РП-команды работают только с префиксом (``.обнять``, ``/обнять``,
-    ``!обнять``): без префикса обычная речь («я обнял её») считалась бы
-    командой. Кроме встроенных команд распознаются свои команды владельца из
-    реестра :data:`yamochan.services.rp_commands.rp_command_store`.
+    С префиксом (``.обнять``, ``/обнять``, ``!обнять``) команда ловится
+    всегда. Без префикса — только если команда стоит **первым словом** и у
+    действия есть цель: реплай, ``@юзернейм`` или ID (``погладить @user``).
+    Одиночное слово в обычной речи («кофе», «наказать») командой не считается.
+    Кроме встроенных команд распознаются свои команды владельца из реестра
+    :data:`yamochan.services.rp_commands.rp_command_store`.
     """
 
     def __init__(self) -> None:
@@ -227,25 +282,35 @@ class RoleplayFilter(BaseFilter):
 
     async def __call__(self, message: Message) -> Any:
         """Разобрать текст и передать команду в хендлер."""
-        parsed = parse_roleplay(message.text)
-        if parsed is not None:
-            return {"command": parsed}
-        custom = self._custom_command(message)
-        if custom is None:
+        parsed = parse_roleplay(message.text, allow_plain=True)
+        if parsed is None:
+            parsed = self._custom_command(message)
+        if parsed is None:
             return False
-        return {"command": custom}
+        if not parsed.prefixed and not has_target(message, parsed.tail):
+            return False
+        return {"command": parsed}
 
     @staticmethod
     def _custom_command(message: Message) -> Optional[ParsedRoleplay]:
         """Разобрать свою (пользовательскую) РП-команду чата."""
-        raw = command_filter.split_command(message.text, require_prefix=True)
-        if raw is None:
+        raw = (message.text or "").strip()
+        if not raw:
             return None
-        name, tail = raw
+        prefixed = raw[0] in command_filter.COMMAND_PREFIXES
+        command = command_filter.split_command(raw)
+        if command is None:
+            return None
+        name, tail = command
         chat_id = int(getattr(getattr(message, "chat", None), "id", 0) or 0)
         if not rp_commands.rp_command_store.has(chat_id, name):
             return None
-        return ParsedRoleplay(name=name, args=[part for part in tail.split() if part])
+        return ParsedRoleplay(
+            name=name,
+            args=[part for part in tail.split() if part],
+            tail=tail,
+            prefixed=prefixed,
+        )
 
 
 RP_LIST_DEDUP: Final[EventDedup] = EventDedup(config.RP_LIST_COOLDOWN_SECONDS)
@@ -423,41 +488,65 @@ def neutral_action(action: str) -> str:
 
 async def resolve_target(
     message: Message,
-    args: list[str],
+    command: ParsedRoleplay,
     db: Database,
-) -> tuple[Optional[tuple[int, str]], Optional[str]]:
-    """Определить цель команды: реплай → ``@юзернейм`` → ID.
+) -> tuple[Optional[tuple[int, str]], str, Optional[str]]:
+    """Определить цель команды и комментарий: реплай → ``@юзернейм`` → ID.
+
+    Текст после цели — комментарий, он попадает в ответ бота::
+
+        погладить @user мяу
+        погладить @user
+        мяу
+
+    Если команда отправлена реплаем, комментарием считается весь текст после
+    самой команды (``.погладить мяу`` реплаем → «мяу»).
 
     :param message: сообщение с командой.
-    :param args: аргументы после команды.
+    :param command: разобранная команда (важно: ``tail`` сохраняет переводы строк).
     :param db: соединение с базой данных.
-    :returns: ``((user_id, имя), None)`` или ``(None, текст_ошибки)``.
+    :returns: ``((user_id, имя), комментарий, None)`` или
+        ``(None, "", текст_ошибки)``.
     """
+    token, rest = split_target_token(command.tail)
     reply = message.reply_to_message
     if reply is not None:
         reply_user = reply.from_user
         if reply_user is None or reply_user.is_bot:
-            return None, UNKNOWN_TARGET_TEXT
+            return None, "", UNKNOWN_TARGET_TEXT
         profile = await queries.get_user(db, reply_user.id)
-        return (reply_user.id, _profile_name(profile, _user_name(reply_user))), None
+        name = _profile_name(profile, _user_name(reply_user))
+        comment = rest if is_target_token(token) else command.tail
+        return (reply_user.id, name), comment, None
 
-    if not args:
-        return None, NO_TARGET_TEXT
+    if not token:
+        return None, "", NO_TARGET_TEXT
 
-    candidate = args[0].strip()
+    candidate = token.strip()
     if candidate.startswith("@"):
         profile = await queries.get_user_by_username(db, candidate)
         if profile is None:
-            return None, UNKNOWN_TARGET_TEXT
-        return (profile.user_id, profile.display_name), None
+            return None, "", UNKNOWN_TARGET_TEXT
+        return (profile.user_id, profile.display_name), rest, None
 
     if candidate.lstrip("-").isdigit():
         profile = await queries.get_user(db, int(candidate))
         if profile is None:
-            return None, UNKNOWN_TARGET_TEXT
-        return (profile.user_id, profile.display_name), None
+            return None, "", UNKNOWN_TARGET_TEXT
+        return (profile.user_id, profile.display_name), rest, None
 
-    return None, NO_TARGET_TEXT
+    return None, "", NO_TARGET_TEXT
+
+
+def normalize_comment(text: Optional[str]) -> str:
+    """Собрать комментарий в одну строку и обрезать до разумной длины.
+
+    :param text: текст после цели команды.
+    """
+    raw = " ".join((text or "").split())
+    if len(raw) > config.RP_COMMENT_MAX_LENGTH:
+        raw = raw[: config.RP_COMMENT_MAX_LENGTH].rstrip() + "…"
+    return raw
 
 
 def build_action_text(
@@ -469,15 +558,21 @@ def build_action_text(
     target_name: str,
     *,
     actor_label: Optional[str] = None,
+    comment: Optional[str] = None,
 ) -> str:
     """Собрать HTML-строку действия со ссылками на обоих участников.
 
     :param actor_label: если задан, вместо ссылки на отправителя подставляется
         нейтральная подпись (например ``"Админ"``) — так админ не деанонимится.
+    :param comment: комментарий автора (текст после цели) — экранируется.
     """
     sender_link = actor_label or profile_service.user_mention(sender_name, sender_id)
     target_link = profile_service.user_mention(target_name, target_id)
-    return f"{emoji} {sender_link} {action} {target_link}~"
+    base = f"{emoji} {sender_link} {action} {target_link}~"
+    text = normalize_comment(comment)
+    if not text:
+        return base
+    return f"{base}\n💬 {html_utils.h(text)}"
 
 
 @router.message(F.chat.type.in_(GROUP_CHAT_TYPES), RoleplayFilter())
@@ -516,7 +611,7 @@ async def handle_roleplay(
             await message.reply(NSFW_DISABLED_TEXT)
             return
 
-        target, error = await resolve_target(message, command.args, db)
+        target, comment, error = await resolve_target(message, command, db)
         if target is None:
             await message.reply(error or UNKNOWN_TARGET_TEXT)
             return
@@ -552,16 +647,18 @@ async def handle_roleplay(
                 target[0],
                 target[1],
                 actor_label=actor_label,
+                comment=comment,
             ),
             parse_mode=ParseMode.HTML,
         )
         logger.info(
-            "РП-команда «.%s»: %s → %s в чате %s (скрыт автор: %s)",
+            "РП-команда «.%s»: %s → %s в чате %s (скрыт автор: %s, комментарий: %s)",
             command.name,
             sender_id or "аноним",
             target[0],
             chat_id,
             "да" if actor_label else "нет",
+            "да" if normalize_comment(comment) else "нет",
         )
     except Exception as exc:
         error_handler.log_exception(f"РП-команде «.{command.name}»", exc)

@@ -94,6 +94,8 @@ def check_config() -> None:
         "quiet_hours_active",
         "custom_rp_commands",
         "rp_hide_admins",
+        "chat_locked",
+        config.ANTISPAM_ENABLED_KEY,
     )
     missing = [key for key in required if key not in defaults]
     check("новые ключи в DEFAULT_CHAT_SETTINGS", not missing, ", ".join(missing))
@@ -201,6 +203,54 @@ def check_rp_logic() -> None:
     )
 
 
+def check_time_words() -> None:
+    """Проверить сроки, записанные словами: «час», «день», «полчаса»."""
+    from services import time_parser
+
+    cases = {
+        "час": 3600,
+        "часа": 3600,
+        "часов": 3600,
+        "день": 86400,
+        "дня": 86400,
+        "сутки": 86400,
+        "неделя": 86400 * 7,
+        "полчаса": 1800,
+        "минута": 60,
+        "2часа": 7200,
+        "2 часа": 7200,
+    }
+    for token, expected in cases.items():
+        check(
+            f"срок словом {token!r}",
+            time_parser.parse_time_token(token) == expected,
+            str(time_parser.parse_time_token(token)),
+        )
+    check(
+        "срок словом 'м' не считается (одна буква)",
+        time_parser.parse_time_token("м") is None,
+    )
+    check(
+        "extract_duration(['час', 'флуд'])",
+        time_parser.extract_duration(["час", "флуд"]) == (3600, True, ["флуд"]),
+        str(time_parser.extract_duration(["час", "флуд"])),
+    )
+    check(
+        "extract_duration(['2', 'часа', 'флуд'])",
+        time_parser.extract_duration(["2", "часа", "флуд"]) == (7200, True, ["флуд"]),
+        str(time_parser.extract_duration(["2", "часа", "флуд"])),
+    )
+    check(
+        "extract_duration(['3', 'дня'])",
+        time_parser.extract_duration(["3", "дня"]) == (3 * 86400, True, []),
+        str(time_parser.extract_duration(["3", "дня"])),
+    )
+    check(
+        "extract_duration(['флуд']) — срока нет",
+        time_parser.extract_duration(["флуд"]) == (None, False, ["флуд"]),
+    )
+
+
 def check_command_parsing() -> None:
     """Проверить разбор команд и команду ``.рп``."""
     import config
@@ -253,6 +303,65 @@ def check_command_parsing() -> None:
             f"рп: {text!r}",
             rp.parse_rp_list_command(text) is expected,
         )
+
+    # РП без префикса: только первым словом и только с целью.
+    plain = rp.parse_roleplay("обнять @user", allow_plain=True)
+    check(
+        "РП без префикса: 'обнять @user' распознан",
+        plain is not None and not plain.prefixed,
+    )
+    check(
+        "РП без префикса: 'я обнял её' — не команда",
+        rp.parse_roleplay("я обнял её", allow_plain=True) is None,
+    )
+    check(
+        "РП: по умолчанию нужен префикс",
+        rp.parse_roleplay("обнять @user") is None,
+    )
+    check(
+        "РП с префиксом работает",
+        rp.parse_roleplay(".обнять @user") is not None,
+    )
+    multiline = rp.parse_roleplay("погладить @user\nмяу", allow_plain=True)
+    check(
+        "РП: комментарий следующей строкой",
+        multiline is not None and multiline.tail == "@user\nмяу",
+        "" if multiline is None else repr(multiline.tail),
+    )
+    check("цель: '@user'", rp.is_target_token("@user"))
+    check("цель: '123456'", rp.is_target_token("123456"))
+    check("цель: 'мяу' — не цель", not rp.is_target_token("мяу"))
+    check(
+        "split_target_token('@user мяу')",
+        rp.split_target_token("@user мяу") == ("@user", "мяу"),
+    )
+    check(
+        "normalize_comment схлопывает строки",
+        rp.normalize_comment("  мяу \n\n мяу2 ") == "мяу мяу2",
+    )
+    check(
+        "normalize_comment обрезает длинное",
+        len(rp.normalize_comment("я" * 500)) <= config.RP_COMMENT_MAX_LENGTH + 1,
+        str(len(rp.normalize_comment("я" * 500))),
+    )
+    commented = rp.build_action_text(
+        "🤗", "обнял(а)", 1, "Вася", 2, "Петя", comment="<b>мяу</b>"
+    )
+    check(
+        "РП: комментарий добавлен и экранирован",
+        "💬" in commented and "&lt;b&gt;мяу" in commented,
+        commented,
+    )
+
+    # -чат / +чат
+    from handlers import moderation as mod
+
+    check("-чат закрывает чат", mod.parse_chat_lock("-чат") is True)
+    check("+чат открывает чат", mod.parse_chat_lock("+чат") is False)
+    check("-chat тоже работает", mod.parse_chat_lock("-chat") is True)
+    check("слово 'чат' — не команда", mod.parse_chat_lock("чат") is None)
+    check("'-чатик' — не команда", mod.parse_chat_lock("-чатик") is None)
+    check("'-' без слова — не команда", mod.parse_chat_lock("-") is None)
 
     sections, note = rp.rp_list_sections(-100500, False)
     text = profile_service.build_rp_list_text(sections, note=note)
@@ -637,6 +746,7 @@ def main() -> int:
         check_config()
         check_quiet_hours_logic()
         check_rp_logic()
+        check_time_words()
         check_command_parsing()
         check_antispam()
         check_screens()

@@ -5,6 +5,7 @@
     * ``1д``, ``2ч``, ``30м``, ``15с``
     * ``1d``, ``2h``, ``30m``, ``15s``
     * ``1д2ч30м``, ``1d2h30m``, ``1д2h30м`` (смешанный формат)
+    * слово без числа: ``час``, ``день``, ``неделя``, ``месяц``, ``полчаса``
     * слова-синонимы: ``навсегда``, ``forever``, ``вечно``
     * число без букв трактуется как минуты (``30`` → 30 минут)
 
@@ -42,6 +43,27 @@ PERMANENT_WORDS: Final[frozenset[str]] = frozenset(
 NO_TIME_WORDS: Final[frozenset[str]] = frozenset({"нет", "none", "без", "не", "-"})
 
 _UNIT_ALIASES: Final[dict[str, int]] = {
+    "лет": 86400 * 365,
+    "год": 86400 * 365,
+    "года": 86400 * 365,
+    "years": 86400 * 365,
+    "year": 86400 * 365,
+    "y": 86400 * 365,
+    "месяцев": 86400 * 30,
+    "месяца": 86400 * 30,
+    "месяц": 86400 * 30,
+    "мес": 86400 * 30,
+    "months": 86400 * 30,
+    "month": 86400 * 30,
+    "недель": 86400 * 7,
+    "недели": 86400 * 7,
+    "неделя": 86400 * 7,
+    "нед": 86400 * 7,
+    "weeks": 86400 * 7,
+    "week": 86400 * 7,
+    "w": 86400 * 7,
+    "суток": 86400,
+    "сутки": 86400,
     "дней": 86400,
     "дня": 86400,
     "день": 86400,
@@ -60,6 +82,7 @@ _UNIT_ALIASES: Final[dict[str, int]] = {
     "минут": 60,
     "минуты": 60,
     "минуту": 60,
+    "минута": 60,
     "мин": 60,
     "м": 60,
     "minutes": 60,
@@ -70,6 +93,7 @@ _UNIT_ALIASES: Final[dict[str, int]] = {
     "секунд": 1,
     "секунды": 1,
     "секунду": 1,
+    "секунда": 1,
     "сек": 1,
     "с": 1,
     "seconds": 1,
@@ -82,6 +106,31 @@ _UNIT_ALIASES: Final[dict[str, int]] = {
 _UNIT_PATTERN: Final[str] = "|".join(
     re.escape(alias) for alias in sorted(_UNIT_ALIASES, key=len, reverse=True)
 )
+
+BARE_UNIT_SECONDS: Final[dict[str, int]] = {
+    alias: seconds
+    for alias, seconds in _UNIT_ALIASES.items()
+    if len(alias) >= 3 and alias.isalpha()
+}
+BARE_UNIT_SECONDS.update(
+    {
+        "полчаса": 1800,
+        "полчасика": 1800,
+        "полминуты": 30,
+        "полдня": 43200,
+    }
+)
+
+
+def _bare_unit(raw: str) -> Optional[int]:
+    """Срок, когда прислали только слово без числа: ``час`` → 1 час.
+
+    Раньше ``.мут @user час`` не распознавался как срок: слово уходило в
+    причину, а мут становился бессрочным. Теперь единица без числа — это
+    одна единица. Однобуквенные обозначения (``д``, ``ч``, ``м``, ``с``)
+    сюда не входят: они слишком похожи на обычные слова причины.
+    """
+    return BARE_UNIT_SECONDS.get(raw)
 
 TIME_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
     rf"(\d+)\s*({_UNIT_PATTERN})",
@@ -109,7 +158,12 @@ def has_time_marker(token: Optional[str]) -> bool:
     raw = token.strip().lower()
     if not raw:
         return False
-    return bool(TIME_TOKEN_RE.search(raw)) or is_minutes_number(raw) or is_permanent_word(raw)
+    return (
+        bool(TIME_TOKEN_RE.search(raw))
+        or is_minutes_number(raw)
+        or is_permanent_word(raw)
+        or _bare_unit(raw) is not None
+    )
 
 
 def parse_time_token(token: Optional[str]) -> Optional[int]:
@@ -129,6 +183,9 @@ def parse_time_token(token: Optional[str]) -> Optional[int]:
     if raw.isdigit():
         minutes = int(raw)
         return minutes * 60 if minutes > 0 else None
+    bare = _bare_unit(raw)
+    if bare is not None:
+        return bare
 
     total_seconds = 0
     matched = False
@@ -262,6 +319,12 @@ def extract_duration(tokens: Sequence[str]) -> tuple[Optional[int], bool, list[s
     first = remaining[0]
     if is_permanent_word(first):
         return None, True, remaining[1:]
+    if is_minutes_number(first) and len(remaining) > 1:
+        # «2 часа», «30 минут»: число и единица пришли разными токенами.
+        unit = _bare_unit(remaining[1].strip().lower().rstrip(".!,"))
+        value = int(first)
+        if unit is not None and value > 0:
+            return value * unit, True, remaining[2:]
     if is_minutes_number(first):
         return parse_time_token(first), True, remaining[1:]
     if has_time_marker(first):

@@ -391,6 +391,12 @@ RP_LIST_ALIASES: Final[tuple[str, ...]] = (COMMAND_RP_LIST, "ролевые")
 RP_LIST_TEXT_LIMIT: Final[int] = 3800
 RP_LIST_COOLDOWN_SECONDS: Final[float] = 15.0
 RP_LIST_MESSAGE_LIMIT: Final[int] = 4096
+RP_COMMENT_MAX_LENGTH: Final[int] = 200
+
+CHAT_LOCK_KEY: Final[str] = "chat_locked"
+CHAT_LOCK_COMMANDS: Final[tuple[str, ...]] = ("чат", "chat")
+CHAT_LOCK_SIGN_CLOSE: Final[str] = "-"
+CHAT_LOCK_SIGN_OPEN: Final[str] = "+"
 
 DEFAULT_CHAT_SETTINGS: Final[dict[str, Any]] = {
     "nsfw_commands": False,
@@ -432,6 +438,7 @@ DEFAULT_CHAT_SETTINGS: Final[dict[str, Any]] = {
     "disabled_mod_commands": [],
     "rp_hide_admins": True,
     "custom_rp_commands": [],
+    "chat_locked": False,
     "quiet_hours_enabled": False,
     "quiet_hours_start": QUIET_HOURS_DEFAULT_START,
     "quiet_hours_end": QUIET_HOURS_DEFAULT_END,

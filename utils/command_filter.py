@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Final, Mapping, Optional
 
 from aiogram.filters import BaseFilter
@@ -26,6 +27,25 @@ from aiogram.types import Message
 import config
 
 COMMAND_PREFIXES: Final[tuple[str, ...]] = (".", "/", "!")
+
+_WHITESPACE: Final[re.Pattern[str]] = re.compile(r"\s")
+
+
+def split_head(text: str) -> tuple[str, str]:
+    """Отделить первое слово от остального текста.
+
+    Разделителем считается любой пробельный символ, включая перевод строки:
+    у РП-команд комментарий может идти следующей строкой
+    (``"погладить @user\\nмяу"``), и важно сохранить его как остаток.
+
+    :param text: текст без префикса команды.
+    :returns: пара ``(первое_слово, остаток)``.
+    """
+    match = _WHITESPACE.search(text)
+    if match is None:
+        return text, ""
+    return text[: match.start()], text[match.end() :]
+
 
 KNOWN_COMMANDS: Final[frozenset[str]] = frozenset(
     set(config.MODERATION_COMMANDS)
@@ -74,7 +94,7 @@ def split_command(
     if not body:
         return None
 
-    head, _, tail = body.partition(" ")
+    head, tail = split_head(body)
     name = head.split("@", 1)[0].strip().lower()
     if not name or len(name) > config.MAX_COMMAND_NAME_LENGTH:
         return None

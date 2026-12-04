@@ -129,6 +129,47 @@ class ModerationCommandFilter(BaseFilter):
         return {"command": parsed}
 
 
+CHAT_LOCK_WORDS: Final[tuple[str, ...]] = config.CHAT_LOCK_COMMANDS
+
+CHAT_LOCK_SIGNS: Final[tuple[str, ...]] = (
+    config.CHAT_LOCK_SIGN_CLOSE,
+    config.CHAT_LOCK_SIGN_OPEN,
+)
+
+
+def parse_chat_lock(text: Optional[str]) -> Optional[bool]:
+    """Разобрать команду ``-чат`` / ``+чат``.
+
+    Знак обязателен: слово «чат» само по себе — обычная речь, и путать его с
+    командой нельзя.
+
+    :param text: текст сообщения.
+    :returns: ``True`` — закрыть чат, ``False`` — открыть, ``None`` — не команда.
+    """
+    raw = (text or "").strip()
+    if len(raw) < 2 or raw[0] not in CHAT_LOCK_SIGNS:
+        return None
+    body = raw[1:].lstrip()
+    if not body:
+        return None
+    head, _ = command_filter.split_head(body)
+    name = head.split("@", 1)[0].strip().lower()
+    if name not in CHAT_LOCK_WORDS:
+        return None
+    return raw[0] == config.CHAT_LOCK_SIGN_CLOSE
+
+
+class ChatLockFilter(BaseFilter):
+    """Фильтр: сообщение — команда ``-чат`` (закрыть) или ``+чат`` (открыть)."""
+
+    async def __call__(self, message: Message) -> Any:
+        """Проверить сообщение и передать в хендлер, что делать с чатом."""
+        lock = parse_chat_lock(message.text)
+        if lock is None:
+            return False
+        return {"chat_lock": lock}
+
+
 async def _stored_name(db: Database, user_id: int, fallback: str) -> str:
     """Взять сохранённое имя пользователя, иначе использовать запасное.
 
@@ -423,6 +464,74 @@ async def handle_moderation_command(
             await message.reply(reply_text)
     except Exception as exc:
         error_handler.log_exception(f"команде «.{command.name}»", exc)
+        await error_handler.notify_user_softly(message)
+
+
+@router.message(F.chat.type.in_(GROUP_CHAT_TYPES), ChatLockFilter())
+async def handle_chat_lock(
+    message: Message,
+    chat_lock: bool,
+    db: Database,
+    bot: Bot,
+) -> None:
+    """Закрыть (``-чат``) или открыть (``+чат``) чат для всех, кроме админов.
+
+    Доступно только администраторам чата: обычным участникам бот не отвечает,
+    чтобы команда не превратилась в игрушку. ``+чат`` заодно снимает защиту
+    антирейда — иначе чат остался бы закрытым после «ложной тревоги».
+
+    :param message: сообщение с командой.
+    :param chat_lock: ``True`` — закрыть чат, ``False`` — открыть.
+    :param db: соединение с базой данных.
+    :param bot: экземпляр бота.
+    """
+    try:
+        chat_id = message.chat.id
+        rights = await permissions.check_moderation_rights(bot, message)
+        if not rights.allowed:
+            logger.info(
+                "Команда «%sчат» проигнорирована (%s): %s",
+                config.CHAT_LOCK_SIGN_CLOSE if chat_lock else config.CHAT_LOCK_SIGN_OPEN,
+                rights.actor_label,
+                rights.reason or "нет прав на модерацию",
+            )
+            return
+
+        if not await permissions.is_bot_administrator(bot, chat_id):
+            await message.reply(
+                "Мне не хватает прав администратора~ 🙏\n"
+                "Дай мне право ограничивать участников, и я всё сделаю!"
+            )
+            return
+
+        await queries.ensure_chat(
+            db,
+            chat_id,
+            message.chat.title,
+            telegram.resolve_members_count(message.chat),
+        )
+
+        if chat_lock:
+            closed = await antiraid_service.close_chat(bot, chat_id)
+            await queries.update_chat_setting(
+                db, chat_id, config.CHAT_LOCK_KEY, bool(closed)
+            )
+            reply = profile_service.build_chat_locked_text(closed)
+        else:
+            opened = await antiraid_service.lift_protection(bot, db, chat_id)
+            await queries.update_chat_setting(db, chat_id, config.CHAT_LOCK_KEY, False)
+            reply = profile_service.build_chat_reopened_text(opened)
+
+        await message.reply(reply)
+        logger.info(
+            "Команда «%sчат» в чате %s от %s: %s",
+            config.CHAT_LOCK_SIGN_CLOSE if chat_lock else config.CHAT_LOCK_SIGN_OPEN,
+            chat_id,
+            rights.actor_label,
+            "чат закрыт" if chat_lock else "чат открыт",
+        )
+    except Exception as exc:
+        error_handler.log_exception("команде «-чат/+чат»", exc)
         await error_handler.notify_user_softly(message)
 
 

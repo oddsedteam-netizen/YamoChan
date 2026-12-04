@@ -170,8 +170,14 @@ def quiet_message(settings: dict[str, Any], prefix: str) -> richtext.RichContent
 
 
 def _protection_active(settings: dict[str, Any], chat_id: int) -> bool:
-    """Активна ли антирейд-защита (по базе или по памяти менеджера)."""
+    """Активна ли блокировка чата: антирейд или ручное ``-чат``.
+
+    Если владелец закрыл чат командой ``-чат``, «тихое время» не должно
+    молча открывать его обратно — решает владелец, а не расписание.
+    """
     if bool(settings.get("antiraid_active_protection")):
+        return True
+    if bool(settings.get(config.CHAT_LOCK_KEY)):
         return True
     return antiraid_service.antiraid_manager.is_under_protection(chat_id)
 

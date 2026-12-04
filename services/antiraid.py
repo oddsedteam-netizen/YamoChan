@@ -289,9 +289,9 @@ async def _set_chat_permissions(
 
 
 async def close_chat(bot: Bot, chat_id: int) -> bool:
-    """Закрыть чат: никто не может писать и приглашать."""
+    """Закрыть чат: никто не может писать и приглашать (админы могут всегда)."""
     closed = await _set_chat_permissions(bot, chat_id, CLOSED_PERMISSIONS)
-    logger.info("Чат %s закрыт антирейдом: %s", chat_id, closed)
+    logger.info("Чат %s закрыт: %s", chat_id, closed)
     return closed
 
 
