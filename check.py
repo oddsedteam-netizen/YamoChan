@@ -162,11 +162,14 @@ def check_rp_logic() -> None:
     check("обычная строка содержит автора", "Вася" in normal_line, normal_line)
 
     check("команда .погладить на месте", "погладить" in rp.NORMAL_RP_COMMANDS)
+    check("roleplay: _user_name на месте", callable(getattr(rp, "_user_name", None)))
+    check("roleplay: сборка списка РП на месте", callable(getattr(rp, "rp_list_sections", None)))
     names = list(rp.NORMAL_RP_COMMANDS) + list(rp.NSFW_RP_COMMANDS)
     reserved = (
         set(config.MODERATION_COMMANDS)
         | set(config.CALL_COMMANDS)
         | set(config.ADMIN_COMMANDS)
+        | set(config.RP_LIST_ALIASES)
         | {
             config.COMMAND_SYNC,
             config.COMMAND_DIAGNOSTICS,
@@ -195,6 +198,142 @@ def check_rp_logic() -> None:
         "обычных РП-команд больше 90",
         len(rp.NORMAL_RP_COMMANDS) >= 90,
         str(len(rp.NORMAL_RP_COMMANDS)),
+    )
+
+
+def check_command_parsing() -> None:
+    """Проверить разбор команд и команду ``.рп``."""
+    import config
+    from handlers import roleplay as rp
+    from services import profile as profile_service, richtext
+    from utils import command_filter
+
+    # Мусор из знаков — не команда (раньше бот отвечал «Команды «...» не знаю~»).
+    for garbage in ("...", "..", "!!!", "////", "---", "/////", "?"):
+        check(
+            f"split_command({garbage!r}) — не команда",
+            command_filter.split_command(garbage) is None,
+        )
+    check(
+        "is_command_message('...') == False",
+        not command_filter.is_command_message("..."),
+    )
+    check(
+        "split_command('.бан') без изменений",
+        command_filter.split_command(".бан") == ("бан", ""),
+    )
+    check(
+        "split_command('рп') — команда",
+        command_filter.split_command("рп") == ("рп", ""),
+    )
+    check(
+        "is_command_message('рп') == True",
+        command_filter.is_command_message("рп"),
+    )
+    check(
+        "длинное имя команды отбрасывается",
+        command_filter.split_command("." + "a" * (config.MAX_COMMAND_NAME_LENGTH + 5))
+        is None,
+    )
+
+    cases = {
+        ".рп": True,
+        "/рп": True,
+        "!рп": True,
+        "рп": True,
+        "ролевые": True,
+        ".ролевые": True,
+        ".рп всё": True,
+        "рп кто-то": False,
+        "привет": False,
+        "рп.": False,
+    }
+    for text, expected in cases.items():
+        check(
+            f"рп: {text!r}",
+            rp.parse_rp_list_command(text) is expected,
+        )
+
+    sections, note = rp.rp_list_sections(-100500, False)
+    text = profile_service.build_rp_list_text(sections, note=note)
+    check(
+        "список РП: свёрнутая цитата",
+        "<blockquote expandable>" in text and "</blockquote>" in text,
+        text[:120],
+    )
+    check(
+        "список РП: влезает в лимит",
+        richtext.utf16_length(text) <= config.RP_LIST_TEXT_LIMIT,
+        str(richtext.utf16_length(text)),
+    )
+    missing = [
+        name for name in rp.NORMAL_RP_COMMANDS if f".{name}" not in text
+    ]
+    check("список РП: все обычные команды на месте", not missing, ", ".join(missing))
+    check(
+        "список РП: 18+ скрыты, если выключены",
+        note == profile_service.RP_LIST_NSFW_DISABLED_NOTE
+        and all(f".{name}" not in text for name in rp.NSFW_RP_COMMANDS),
+    )
+
+    spicy, spicy_note = rp.rp_list_sections(-100500, True)
+    spicy_text = profile_service.build_rp_list_text(spicy, note=spicy_note)
+    check(
+        "список РП: 18+ показаны, если включены",
+        all(f".{name}" in spicy_text for name in rp.NSFW_RP_COMMANDS)
+        and not spicy_note,
+    )
+    check(
+        "список РП с 18+: влезает в лимит",
+        richtext.utf16_length(spicy_text) <= config.RP_LIST_TEXT_LIMIT,
+        str(richtext.utf16_length(spicy_text)),
+    )
+
+
+def check_antispam() -> None:
+    """Проверить, что антиспам выключен по умолчанию и не банит по кругу."""
+    import asyncio
+
+    import config
+    from services import antiraid
+
+    check(
+        "антиспам по умолчанию выключен",
+        not antiraid.antispam_enabled(dict(config.DEFAULT_CHAT_SETTINGS)),
+    )
+    check(
+        "антиспам: мут в допустимых границах",
+        antiraid.antispam_mute_seconds({"antispam_mute_seconds": 1})
+        == config.ANTISPAM_MUTE_MIN_SECONDS,
+    )
+
+    enabled = {
+        "antispam_enabled": True,
+        "spam_msg_threshold": 3,
+        "spam_msg_timeframe": 10,
+    }
+    manager = antiraid.AntiRaidManager()
+
+    async def scenario() -> list[bool]:
+        """Прогнать три сообщения подряд и ещё одно после срабатывания."""
+        results = [await manager.register_message(-100500, 42, enabled) for _ in range(4)]
+        manager2 = antiraid.AntiRaidManager()
+        off = dict(config.DEFAULT_CHAT_SETTINGS)
+        results.extend(
+            [await manager2.register_message(-100500, 42, off) for _ in range(3)]
+        )
+        return results
+
+    results = asyncio.run(scenario())
+    check(
+        "антиспам: срабатывает на пороге",
+        results[:4] == [False, False, True, False],
+        str(results[:4]),
+    )
+    check(
+        "антиспам: с выключенной настройкой молчит",
+        not any(results[4:]),
+        str(results[4:]),
     )
 
 
@@ -498,6 +637,8 @@ def main() -> int:
         check_config()
         check_quiet_hours_logic()
         check_rp_logic()
+        check_command_parsing()
+        check_antispam()
         check_screens()
         check_call_logic()
         check_privacy()

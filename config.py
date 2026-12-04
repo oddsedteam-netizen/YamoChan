@@ -27,7 +27,7 @@ load_dotenv(dotenv_path=LOCAL_ENV_FILE, override=True)
 
 BOT_TOKEN: Final[str] = os.getenv("BOT_TOKEN", "").strip()
 BOT_NAME: Final[str] = "YamoChan"
-BOT_VERSION: Final[str] = "1.3.0"
+BOT_VERSION: Final[str] = "1.4.0"
 
 DB_PATH: Final[Path] = Path(
     os.getenv("DB_PATH", str(BASE_DIR / "data" / "yamochan.db"))
@@ -75,6 +75,7 @@ ADMIN_PAGE_SIZE: Final[int] = 5
 ADMIN_LOG_PAGE_SIZE: Final[int] = 20
 ADMIN_TOP_LIMIT: Final[int] = 5
 ADMIN_BROADCAST_PROGRESS_STEP: Final[int] = 5
+ADMIN_BROADCAST_DELAY: Final[float] = 0.05
 ADMIN_ACTIVITY_DAYS: Final[int] = 7
 ADMIN_BAN_NOTICE_COOLDOWN: Final[int] = 300
 ADMIN_LOG_TTL_DAYS: Final[int] = 30
@@ -148,6 +149,8 @@ COMPLAINT_MIN_LENGTH: Final[int] = 10
 COMPLAINT_MAX_LENGTH: Final[int] = 1000
 
 COMMAND_PREFIX: Final[str] = "."
+
+MAX_COMMAND_NAME_LENGTH: Final[int] = 32
 
 COMMAND_BAN: Final[str] = "бан"
 COMMAND_UNBAN: Final[str] = "разбан"
@@ -250,6 +253,14 @@ ANTISPAM_MODE_TITLES: Final[dict[str, str]] = {
     ANTISPAM_MODE_NO_CLOSE: "без закрытия чата",
 }
 
+ANTISPAM_ENABLED_KEY: Final[str] = "antispam_enabled"
+ANTISPAM_MUTE_KEY: Final[str] = "antispam_mute_seconds"
+ANTISPAM_DEFAULT_ENABLED: Final[bool] = False
+ANTISPAM_DEFAULT_MUTE_SECONDS: Final[int] = 60 * 60
+ANTISPAM_MUTE_MIN_SECONDS: Final[int] = 60
+ANTISPAM_MUTE_MAX_SECONDS: Final[int] = 7 * 24 * 60 * 60
+ANTISPAM_REASON: Final[str] = "Флуд: слишком много сообщений подряд 🚫"
+
 SPAM_DEFAULT_THRESHOLD: Final[int] = 7
 SPAM_DEFAULT_TIMEFRAME: Final[int] = 10
 SPAM_MIN_THRESHOLD: Final[int] = 3
@@ -264,6 +275,7 @@ MAX_MESSAGES_TO_DELETE: Final[int] = 100
 ANTIRAID_COOLDOWN_SECONDS: Final[int] = 60
 
 CALL_COMMANDS: Final[tuple[str, ...]] = ("калл", "кал", "кол", "call")
+CALL_WINDOW_SECONDS: Final[int] = 60
 CALL_BATCH_SIZE: Final[int] = 50
 CALL_MESSAGE_LIMIT: Final[int] = 3500
 CALL_EMOJI_DEFAULT: Final[str] = "👤"
@@ -374,6 +386,12 @@ MAX_CUSTOM_RP_COMMANDS: Final[int] = 30
 MAX_CUSTOM_RP_NAME_LENGTH: Final[int] = 32
 MAX_CUSTOM_RP_ACTION_LENGTH: Final[int] = 64
 
+COMMAND_RP_LIST: Final[str] = "рп"
+RP_LIST_ALIASES: Final[tuple[str, ...]] = (COMMAND_RP_LIST, "ролевые")
+RP_LIST_TEXT_LIMIT: Final[int] = 3800
+RP_LIST_COOLDOWN_SECONDS: Final[float] = 15.0
+RP_LIST_MESSAGE_LIMIT: Final[int] = 4096
+
 DEFAULT_CHAT_SETTINGS: Final[dict[str, Any]] = {
     "nsfw_commands": False,
     "antiraid": False,
@@ -382,6 +400,8 @@ DEFAULT_CHAT_SETTINGS: Final[dict[str, Any]] = {
     "antiraid_timeframe": ANTIRAID_DEFAULT_TIMEFRAME,
     "antiraid_active_protection": False,
     "antispam_mode": ANTISPAM_MODE_NO_CLOSE,
+    "antispam_enabled": ANTISPAM_DEFAULT_ENABLED,
+    "antispam_mute_seconds": ANTISPAM_DEFAULT_MUTE_SECONDS,
     "spam_msg_threshold": SPAM_DEFAULT_THRESHOLD,
     "spam_msg_timeframe": SPAM_DEFAULT_TIMEFRAME,
     "call_enabled": False,

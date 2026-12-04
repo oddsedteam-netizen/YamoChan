@@ -46,7 +46,7 @@ from database.db import Database
 from database.models import ChatInfo
 from keyboards import inline
 from services import permissions, profile as profile_service, richtext, time_parser
-from utils import error_handler, html_utils, telegram
+from utils import command_filter, error_handler, html_utils, telegram
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +74,6 @@ JOIN_MUTE_KEY: Final[str] = config.JOIN_MUTE_ENABLED_KEY
 JOIN_MUTE_DURATION_KEY: Final[str] = config.JOIN_MUTE_DURATION_KEY
 
 KIND_TITLES: Final[dict[str, str]] = {"rules": "Правила", "greeting": "Приветствие"}
-
-COMMAND_PREFIXES: Final[tuple[str, ...]] = (config.COMMAND_PREFIX, "/")
 
 
 class ContentStates(StatesGroup):
@@ -136,27 +134,37 @@ def saved_buttons(settings: dict[str, Any]) -> list[dict[str, str]]:
     return richtext.parse_saved_buttons(raw)
 
 
+INFO_COMMANDS: Final[dict[str, str]] = {
+    config.COMMAND_RULES: "rules",
+    "rules": "rules",
+    config.COMMAND_GREETING: "greeting",
+    "greeting": "greeting",
+}
+
+
 def parse_info_command(text: Optional[str]) -> Optional[str]:
     """Разобрать ``.правила``/``/приветствие`` в имя блока.
 
-    Поддерживаются точка и слэш, а также обращение к боту
-    (``.правила@YamoChanBot``).
+    Команда работает с префиксом ``.``, ``/``, ``!`` и без него — но без
+    префикса только если сообщение состоит ровно из команды. Иначе обычная
+    фраза «правила такие-то» открывала бы правила чата.
 
     :param text: текст сообщения.
     :returns: ``"rules"``, ``"greeting"`` или ``None``.
     """
     raw = (text or "").strip()
-    if not raw or raw[0] not in COMMAND_PREFIXES:
+    if not raw:
         return None
-    body = raw[1:].strip()
-    if not body:
+    prefixed = raw[0] in command_filter.COMMAND_PREFIXES
+    parsed = command_filter.split_command(raw)
+    if parsed is None:
         return None
-    head = body.split()[0].lower().split("@", 1)[0].strip()
-    if head in (config.COMMAND_RULES, "rules"):
-        return "rules"
-    if head in (config.COMMAND_GREETING, "greeting"):
-        return "greeting"
-    return None
+    name, args = parsed
+    if name not in INFO_COMMANDS:
+        return None
+    if not prefixed and args:
+        return None
+    return INFO_COMMANDS[name]
 
 
 def _chat_id_from(raw: Optional[str]) -> int:

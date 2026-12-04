@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import Any, Final, Mapping, Optional, Sequence
@@ -294,6 +295,26 @@ async def save_chat_settings(db: Database, chat_id: int, settings: dict[str, Any
     )
 
 
+_SETTINGS_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _settings_lock(chat_id: int) -> asyncio.Lock:
+    """Лок записи настроек одного чата.
+
+    Настройки хранятся одним JSON-полем, поэтому любое «прочитать → изменить →
+    записать» нужно сериализовать: два быстрых нажатия кнопок иначе теряли
+    одно из изменений (последняя запись затирала предыдущую).
+
+    :param chat_id: идентификатор чата.
+    """
+    key = int(chat_id)
+    lock = _SETTINGS_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SETTINGS_LOCKS[key] = lock
+    return lock
+
+
 async def update_chat_setting(db: Database, chat_id: int, key: str, value: Any) -> dict[str, Any]:
     """Изменить одну настройку чата и вернуть актуальный словарь настроек.
 
@@ -303,19 +324,20 @@ async def update_chat_setting(db: Database, chat_id: int, key: str, value: Any) 
     залипали устаревшие значения. Теперь пишем ключ (и его старое имя-дубль),
     а вычисляемые значения собираются заново при чтении.
     """
-    chat = await get_chat(db, chat_id)
-    if chat is None:
-        chat = await ensure_chat(db, chat_id)
-    stored: dict[str, Any] = dict(chat.settings or config.DEFAULT_CHAT_SETTINGS)
-    stored[key] = value
-    alias = ALIASED_SETTING_KEYS.get(key)
-    if alias:
-        stored[alias] = value
-    else:
-        for main_key, alias_key in ALIASED_SETTING_KEYS.items():
-            if key == alias_key:
-                stored[main_key] = value
-    await save_chat_settings(db, chat_id, stored)
+    async with _settings_lock(chat_id):
+        chat = await get_chat(db, chat_id)
+        if chat is None:
+            chat = await ensure_chat(db, chat_id)
+        stored: dict[str, Any] = dict(chat.settings or config.DEFAULT_CHAT_SETTINGS)
+        stored[key] = value
+        alias = ALIASED_SETTING_KEYS.get(key)
+        if alias:
+            stored[alias] = value
+        else:
+            for main_key, alias_key in ALIASED_SETTING_KEYS.items():
+                if key == alias_key:
+                    stored[main_key] = value
+        await save_chat_settings(db, chat_id, stored)
     return await get_chat_settings(db, chat_id)
 
 
@@ -396,19 +418,22 @@ async def update_chat_command(
     работать и у администраторов, а владелец ею пользоваться всё равно
     сможет.
     """
-    settings = await get_chat_settings(db, chat_id)
-    commands = dict(settings.get("commands") or {})
-    commands[command] = bool(enabled)
-    settings["commands"] = commands
+    async with _settings_lock(chat_id):
+        settings = await get_chat_settings(db, chat_id)
+        commands = dict(settings.get("commands") or {})
+        commands[command] = bool(enabled)
+        settings["commands"] = commands
 
-    disabled = normalize_disabled_commands(settings.get(config.DISABLED_MOD_COMMANDS_KEY))
-    if enabled:
-        disabled.discard(str(command).strip().lower())
-    else:
-        disabled.add(str(command).strip().lower())
-    settings[config.DISABLED_MOD_COMMANDS_KEY] = sorted(disabled)
+        disabled = normalize_disabled_commands(
+            settings.get(config.DISABLED_MOD_COMMANDS_KEY)
+        )
+        if enabled:
+            disabled.discard(str(command).strip().lower())
+        else:
+            disabled.add(str(command).strip().lower())
+        settings[config.DISABLED_MOD_COMMANDS_KEY] = sorted(disabled)
 
-    await save_chat_settings(db, chat_id, settings)
+        await save_chat_settings(db, chat_id, settings)
     return settings
 
 

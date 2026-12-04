@@ -48,6 +48,34 @@ CLOSED_PERMISSIONS: Final[ChatPermissions] = ChatPermissions(
 )
 
 
+def antispam_enabled(settings: dict) -> bool:
+    """Включён ли антиспам в чате.
+
+    Раньше антиспам работал всегда: живой чат мог получить бессрочный бан за
+    несколько быстрых сообщений. Теперь это осознанная настройка владельца.
+
+    :param settings: настройки чата.
+    """
+    return bool(settings.get(config.ANTISPAM_ENABLED_KEY, config.ANTISPAM_DEFAULT_ENABLED))
+
+
+def antispam_mute_seconds(settings: dict) -> int:
+    """Длительность мута за флуд в допустимых границах.
+
+    :param settings: настройки чата (``antispam_mute_seconds``).
+    """
+    try:
+        raw = int(
+            settings.get(config.ANTISPAM_MUTE_KEY) or config.ANTISPAM_DEFAULT_MUTE_SECONDS
+        )
+    except (TypeError, ValueError):
+        raw = config.ANTISPAM_DEFAULT_MUTE_SECONDS
+    return max(
+        config.ANTISPAM_MUTE_MIN_SECONDS,
+        min(config.ANTISPAM_MUTE_MAX_SECONDS, raw),
+    )
+
+
 class AntiRaidManager:
     """Менеджер антирейда — отслеживает входящих юзеров и спам."""
 
@@ -151,9 +179,19 @@ class AntiRaidManager:
         """Полностью забыть чат: входы, подозрительных и логи сообщений."""
         self.join_log.pop(chat_id, None)
         self.raid_suspects.pop(chat_id, None)
-        for key in [key for key in self.message_log if key[0] == chat_id]:
+        self.forget_chat_messages(chat_id)
+
+    def forget_chat_messages(self, chat_id: int) -> None:
+        """Забыть счётчики сообщений всех участников чата.
+
+        Нужно при выключении антиспама: иначе накопленный счётчик сработает
+        сразу после повторного включения.
+
+        :param chat_id: идентификатор чата.
+        """
+        for key in [key for key in self.message_log if key[0] == int(chat_id)]:
             self.message_log.pop(key, None)
-        for key in [key for key in self.recent_messages if key[0] == chat_id]:
+        for key in [key for key in self.recent_messages if key[0] == int(chat_id)]:
             self.recent_messages.pop(key, None)
 
     async def register_message(
@@ -165,12 +203,19 @@ class AntiRaidManager:
         """Зарегистрировать сообщение для антиспама.
 
         Учитывается любой контент: текст, стикер, гифка, медиа — одинаково.
+        Антиспам работает только при включённой настройке
+        ``antispam_enabled``. После срабатывания счётчик сбрасывается: иначе
+        каждое следующее сообщение снова считалось бы спамом и бот наказывал
+        бы одного человека по кругу.
 
         :param chat_id: идентификатор чата.
         :param user_id: автор сообщения.
         :param settings: настройки чата.
-        :returns: ``True``, если сработал порог и это спам.
+        :returns: ``True``, если сработал порог и это флуд.
         """
+        if not antispam_enabled(settings):
+            return False
+
         now = time.time()
         key = (int(chat_id), int(user_id))
         msg_threshold = max(
@@ -185,10 +230,12 @@ class AntiRaidManager:
             ts for ts in self.message_log[key] if now - ts <= msg_timeframe
         ]
 
-        if len(self.message_log[key]) == msg_threshold:
-            self.antispam_hits += 1
-            return True
-        return len(self.message_log[key]) >= msg_threshold
+        if len(self.message_log[key]) < msg_threshold:
+            return False
+
+        self.message_log.pop(key, None)
+        self.antispam_hits += 1
+        return True
 
     def remember_message(self, chat_id: int, user_id: int, message_id: int) -> None:
         """Запомнить идентификатор сообщения, чтобы потом его удалить."""

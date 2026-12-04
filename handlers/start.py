@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Final
 
@@ -79,16 +80,27 @@ async def cmd_start(message: Message, db: Database, bot: Bot) -> None:
     user = message.from_user
     logger.info("Пользователь %s запустил бота в личке.", user.id if user else "?")
     if user is not None:
+        # Связывание с чатами — до 50 запросов к Telegram. Даём ему 2.5 с,
+        # чтобы меню не ждало: остальное доделается в фоне.
+        sync_task = error_handler.spawn(
+            permissions.sync_user_chats(
+                bot, db, user.id, user.username, user.first_name
+            ),
+            name="sync_user_chats",
+        )
         try:
-            linked = await permissions.sync_user_chats(
-                bot,
-                db,
-                user.id,
-                user.username,
-                user.first_name,
-            )
+            linked = await asyncio.wait_for(asyncio.shield(sync_task), timeout=2.5)
             if linked:
-                logger.info("Пользователь %s связан с %s чатами: %s", user.id, len(linked), linked)
+                logger.info(
+                    "Пользователь %s связан с %s чатами: %s",
+                    user.id,
+                    len(linked),
+                    linked,
+                )
+        except asyncio.TimeoutError:
+            logger.info(
+                "Синхронизация чатов пользователя %s продолжается в фоне.", user.id
+            )
         except Exception as exc:
             error_handler.log_exception("синхронизации чатов пользователя", exc)
     try:

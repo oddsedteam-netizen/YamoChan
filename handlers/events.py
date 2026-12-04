@@ -215,10 +215,13 @@ class MessageCounterMiddleware(BaseMiddleware):
         await queries.log_message(self._db, chat.id, author.id)
 
     async def _check_spam(self, message: Message, bot: Optional[Bot]) -> None:
-        """Проверить сообщение на спам и наказать нарушителя.
+        """Проверить сообщение на флуд и ограничить нарушителя.
 
-        Учитывается любой контент: текст, стикер, гифка, медиа — одинаково.
-        Админов, владельца чата и самого бота проверка не касается.
+        Антиспам — осознанная настройка владельца (``antispam_enabled``):
+        по умолчанию выключен, чтобы живой чат не получил наказание за
+        несколько быстрых сообщений. Учитывается любой контент: текст,
+        стикер, гифка, медиа — одинаково. Админов, владельца чата и самого
+        бота проверка не касается.
         """
         if bot is None:
             return
@@ -232,11 +235,13 @@ class MessageCounterMiddleware(BaseMiddleware):
         if command_filter.is_command_message(text):
             return
 
+        settings = await queries.get_chat_settings(self._db, chat.id)
+        if not antiraid_service.antispam_enabled(settings):
+            return
+
         antiraid_service.antiraid_manager.remember_message(
             chat.id, author.id, message.message_id
         )
-
-        settings = await queries.get_chat_settings(self._db, chat.id)
         if not await antiraid_service.antiraid_manager.register_message(
             chat.id, author.id, settings
         ):
@@ -245,7 +250,7 @@ class MessageCounterMiddleware(BaseMiddleware):
         if await self._is_privileged(bot, chat.id, author.id, message):
             antiraid_service.antiraid_manager.forget_messages(chat.id, author.id)
             return
-        await self._punish_spammer(bot, chat.id, author, settings)
+        await self._punish_flooder(bot, chat.id, author, settings)
 
     async def _is_privileged(
         self,
@@ -265,32 +270,38 @@ class MessageCounterMiddleware(BaseMiddleware):
             return True
         return await permissions.is_admin_or_anon(bot, chat_id, user_id, message)
 
-    async def _punish_spammer(
+    async def _punish_flooder(
         self,
         bot: Bot,
         chat_id: int,
         author: User,
         settings: dict[str, Any],
     ) -> None:
-        """Забанить спамера, почистить его сообщения и сообщить в чат."""
+        """Замутить флудера, почистить его сообщения и сообщить в чат.
+
+        Наказание — мут на ``antispam_mute_seconds`` (а не бессрочный бан):
+        случайный всплеск активности не должен оставлять человека вне чата
+        навсегда. Метка «спамер» при этом не ставится.
+        """
         name = _user_name(author)
+        mute_seconds = antiraid_service.antispam_mute_seconds(settings)
         logger.warning(
-            "Антиспам в чате %s: %s (%s) превысил порог сообщений.",
+            "Антиспам в чате %s: %s (%s) превысил порог сообщений — мут на %s с.",
             chat_id,
             author.id,
             name,
+            mute_seconds,
         )
-        await punishment.ban_user(
+        await punishment.mute_user(
             bot,
             self._db,
             chat_id,
             author.id,
             name,
-            None,
-            config.SPAM_BAN_REASON,
+            mute_seconds,
+            config.ANTISPAM_REASON,
             None,
         )
-        await queries.set_user_spammer(self._db, author.id, True)
 
         timeframe = int(
             settings.get("spam_msg_timeframe") or config.SPAM_DEFAULT_TIMEFRAME
@@ -307,10 +318,12 @@ class MessageCounterMiddleware(BaseMiddleware):
         try:
             await bot.send_message(
                 chat_id=chat_id,
-                text=profile_service.build_spam_text(name, author.id, chat_closed),
+                text=profile_service.build_spam_text(
+                    name, author.id, chat_closed, mute_seconds=mute_seconds
+                ),
             )
         except Exception as exc:
-            logger.info("Не удалось сообщить о спамере в чате %s: %s", chat_id, exc)
+            logger.info("Не удалось сообщить о флудере в чате %s: %s", chat_id, exc)
 
 
 def _user_name(user: User) -> str:

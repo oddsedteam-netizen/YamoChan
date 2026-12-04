@@ -20,6 +20,7 @@ from database.models import (
     escape_text,
     utcnow,
 )
+from services import antiraid as antiraid_service
 from services import quiet_hours as quiet_hours_service, richtext, time_parser
 
 REPUTATION_EMOJI: tuple[str, ...] = ("🔴", "🟠", "🟡", "🟢", "⚪")
@@ -160,6 +161,14 @@ def build_main_menu_text(guarded_count: int = 0) -> str:
 
 
 CHANGELOG: Final[dict[str, str]] = {
+    "1.4.0": (
+        "• Новая команда .рп (и просто «рп») — список всех РП-команд "
+        "свёрнутой цитатой.\n"
+        "• Бот больше не отвечает на мусор из знаков («...», «..», «!!!»).\n"
+        "• Антиспам теперь включается владельцем и мутит, а не банит навсегда.\n"
+        "• Имена и тексты экранируются: подделанное имя не сломает сообщение бота.\n"
+        "• Карточка чата и права бота доступны только тем, кому положено."
+    ),
     "1.3.0": (
         "• Больше РП-команд: нежность, забота, угощения, игры и дружба — "
         "всего почти 100 обычных команд.\n"
@@ -211,7 +220,8 @@ def build_capabilities_text() -> str:
         "📢 Контент чата:\n"
         "• .правила — показать правила чата\n"
         "• .приветствие — предпросмотр приветствия (админам)\n"
-        "• .калл — позвать всех (текст необязателен)\n\n"
+        "• .калл — позвать всех (текст необязателен)\n"
+        "• .рп — список всех РП-команд (работает и просто «рп»)\n\n"
         "🩺 Помощь:\n"
         f"• .{config.COMMAND_DIAGNOSTICS} — почему не работает бот в этом чате\n\n"
         "📊 Профили:\n"
@@ -868,6 +878,8 @@ def build_antiraid_menu_text(chat: ChatInfo, settings: dict[str, object]) -> str
     protection = bool(settings.get("antiraid_active_protection"))
     spam_threshold = int(settings.get("spam_msg_threshold") or config.SPAM_DEFAULT_THRESHOLD)
     spam_timeframe = int(settings.get("spam_msg_timeframe") or config.SPAM_DEFAULT_TIMEFRAME)
+    antispam_on = antiraid_service.antispam_enabled(dict(settings))
+    antispam_mute = antiraid_service.antispam_mute_seconds(dict(settings))
 
     return (
         "🛡 <b>Антирейд — настройки</b>\n"
@@ -876,13 +888,16 @@ def build_antiraid_menu_text(chat: ChatInfo, settings: dict[str, object]) -> str
         "пользователей в чат и блокирует его~\n\n"
         "📊 <b>Текущие настройки:</b>\n"
         f"  👥 Порог: {threshold} человек за {time_parser.human_duration(timeframe)}\n"
-        f"  📨 Антиспам: {mode_title} "
-        f"({spam_threshold} сооб за {time_parser.human_duration(spam_timeframe)})\n"
+        f"  📨 Антиспам: {'включён ✅' if antispam_on else 'выключен ❌'} ({mode_title})\n"
+        f"     {spam_threshold} сооб за {time_parser.human_duration(spam_timeframe)} → "
+        f"мут на {time_parser.human_duration(antispam_mute)}\n"
         f"  🔒 Защита сейчас: {'активна ✅' if protection else 'неактивна ❌'}\n\n"
         "<b>Как это работает:</b>\n"
         "Если за указанное время заходит слишком много\n"
         "людей — я закрою чат, замучу подозрительных\n"
         "и уведомлю тебя~ 💕\n\n"
+        "Антиспам выключен по умолчанию: живой чат не должен\n"
+        "получать наказания за несколько быстрых сообщений.\n\n"
         "Пока рейда нет, антирейд никого не мутит:\n"
         "мут при входе настраивается в меню\n"
         "👋 «Приветствие» (мут при входе / помеченным)~"
@@ -986,22 +1001,33 @@ def build_raid_confirmed_text(
     return "\n".join(lines)
 
 
-def build_spam_text(name: str, user_id: int, chat_closed: bool) -> str:
-    """Сообщение в чат о забаненном спамере.
+def build_spam_text(
+    name: str,
+    user_id: int,
+    chat_closed: bool,
+    *,
+    mute_seconds: Optional[int] = None,
+) -> str:
+    """Сообщение в чат о наказанном флудере.
+
+    Антиспам больше не банит навсегда: по умолчанию это мут, поэтому текст
+    говорит про мут и показывает срок.
 
     :param name: имя нарушителя.
     :param user_id: идентификатор нарушителя.
     :param chat_closed: закрывается ли чат (режим антиспама).
+    :param mute_seconds: срок мута в секундах (``None`` — бессрочно).
     """
     mention = user_mention(name, user_id)
+    duration = time_parser.format_duration(mute_seconds)
     if chat_closed:
         return (
-            f"🚫 Пользователь {mention} забанен за спам!\n"
+            f"🚫 {mention} флудит — мут {duration}. 🔇\n"
             "Чат временно закрыт для безопасности~ 🔒\n\n"
             "Админы, напишите .открыть для снятия ограничений."
         )
     return (
-        f"🚫 Пользователь {mention} забанен за спам! 🔨\n"
+        f"🚫 {mention} флудит — мут {duration}. 🔇\n"
         "Сообщения удалены, чат продолжает работать~"
     )
 
@@ -1070,6 +1096,102 @@ def build_nsfw_list_text(entries: Sequence[tuple[str, str, str]]) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+RP_LIST_HEADER: Final[str] = "🎭 <b>РП-команды YamoChan</b>"
+RP_LIST_FOOTER: Final[str] = "Работают по реплаю, @юзернейму или ID~ 🌸"
+RP_LIST_NSFW_DISABLED_NOTE: Final[str] = (
+    "🔞 18+ команды выключены в этом чате — включает владелец в настройках."
+)
+RP_LIST_TRUNCATED_NOTE: Final[str] = "…и ещё несколько команд"
+
+
+def _rp_list_line(
+    entry: tuple[str, str, str],
+    with_action: bool,
+) -> str:
+    """Одна строка списка РП-команд: ``эмодзи .имя — действие``.
+
+    :param entry: тройка ``(эмодзи, имя, действие)``.
+    :param with_action: добавлять ли текст действия.
+    """
+    emoji, name, action = entry
+    prefix = f"{escape_text(emoji) or '🎭'} .{escape_text(name)}"
+    if with_action and action:
+        return f"{prefix} — {escape_text(action)}"
+    return prefix
+
+
+def _rp_list_body(
+    sections: Sequence[tuple[str, Sequence[tuple[str, str, str]]]],
+    with_action: bool,
+) -> list[str]:
+    """Собрать строки тела списка по секциям.
+
+    :param sections: пары ``(заголовок, команды)``.
+    :param with_action: добавлять ли текст действия.
+    """
+    lines: list[str] = []
+    for title, entries in sections:
+        if not entries:
+            continue
+        lines.append(f"▫️ <b>{escape_text(title)}</b> — {len(entries)}")
+        lines.extend(_rp_list_line(entry, with_action) for entry in entries)
+        lines.append("")
+    if lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def build_rp_list_text(
+    sections: Sequence[tuple[str, Sequence[tuple[str, str, str]]]],
+    *,
+    note: str = "",
+    footer: str = RP_LIST_FOOTER,
+    limit: int = config.RP_LIST_TEXT_LIMIT,
+) -> str:
+    """Текст команды ``.рп``: все РП-команды в сворачиваемой цитате.
+
+    Telegram прячет содержимое ``<blockquote expandable>`` под «развернуть»,
+    поэтому длинный список не занимает пол-чата. Если текст не влезает в
+    лимит сообщения, действия команд отбрасываются; если и этого мало —
+    список аккуратно обрезается с пометкой «…и ещё несколько команд».
+
+    :param sections: пары ``(заголовок, команды)``; команда — тройка
+        ``(эмодзи, имя, действие)``.
+    :param note: дополнительная строка после цитаты (например, про 18+).
+    :param footer: подпись под цитатой.
+    :param limit: предел длины сообщения (UTF-16, с запасом до 4096).
+    """
+    total = sum(len(entries) for _, entries in sections)
+    if not total:
+        return "🎭 Пока нет ни одной РП-команды~ 🌸"
+
+    def compose(body: list[str]) -> str:
+        """Собрать сообщение из тела цитаты и подписей."""
+        parts = [RP_LIST_HEADER, "", "<blockquote expandable>", *body, "</blockquote>"]
+        if note:
+            parts.extend(["", note])
+        parts.extend(["", footer, f"Всего команд: <b>{total}</b>"])
+        return "\n".join(parts)
+
+    body = _rp_list_body(sections, with_action=True)
+    text = compose(body)
+    if richtext.utf16_length(text) <= limit:
+        return text
+
+    body = _rp_list_body(sections, with_action=False)
+    text = compose(body)
+    if richtext.utf16_length(text) <= limit:
+        return text
+
+    # Даже компактный список не влезает: режем строки, сохраняя шапку и подвал.
+    while body and richtext.utf16_length(compose(body)) > limit:
+        body.pop()
+    if body and body[-1].startswith("▫️"):
+        body.pop()
+    body.append(RP_LIST_TRUNCATED_NOTE)
+    return compose(body)
 
 
 def build_call_header_text(

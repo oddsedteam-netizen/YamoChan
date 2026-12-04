@@ -102,7 +102,7 @@ def build_preview_text(reason: str, description: str, has_photo: bool) -> str:
     return (
         "📩 Предпросмотр жалобы\n\n"
         f"📋 Категория: {reason_title(reason)}\n"
-        f"📝 Описание: {preview_of(description)}\n"
+        f"📝 Описание: {escape_text(preview_of(description))}\n"
         f"📸 Фото: {'✅ прикреплено' if has_photo else '❌ нет'}\n\n"
         "Отправить жалобу?"
     )

@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
@@ -1118,6 +1119,8 @@ async def send_broadcast(
             sent += 1
         else:
             errors += 1
+        if config.ADMIN_BROADCAST_DELAY:
+            await asyncio.sleep(config.ADMIN_BROADCAST_DELAY)
 
         if on_progress is not None and (index % step == 0 or index == total):
             try:

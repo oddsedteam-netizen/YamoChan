@@ -30,6 +30,7 @@ from keyboards import inline
 from services import call as call_service
 from services import permissions, profile as profile_service, richtext, time_parser
 from utils import command_filter, error_handler, html_utils, telegram
+from utils.dedup import EventDedup
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,8 @@ router: Final[Router] = Router(name="call")
 GROUP_CHAT_TYPES: Final[set[str]] = {ChatType.GROUP, ChatType.SUPERGROUP}
 
 CALL_PREFIXES: Final[tuple[str, ...]] = command_filter.COMMAND_PREFIXES
+
+CALL_DEDUP: Final[EventDedup] = EventDedup(config.CALL_WINDOW_SECONDS)
 
 
 class CallStates(StatesGroup):
@@ -112,6 +115,20 @@ async def handle_call(
         if not allowed:
             if denial:
                 await message.reply(denial)
+            return
+
+        if author_id is not None and not CALL_DEDUP.mark("call", chat_id, int(author_id)):
+            logger.info(
+                "Call в чате %s от %s отклонён: кулдаун %s с.",
+                chat_id,
+                author_id,
+                config.CALL_WINDOW_SECONDS,
+            )
+            if await permissions.is_admin_or_anon(bot, chat_id, author_id, message):
+                await message.reply(
+                    "Не так часто~ Следующий вызов можно через "
+                    f"{config.CALL_WINDOW_SECONDS} секунд 💕"
+                )
             return
 
         author_name: Optional[str] = author.full_name if author is not None else None

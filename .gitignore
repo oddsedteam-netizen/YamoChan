@@ -13,3 +13,10 @@ __pycache__/
 venv/
 .vscode/
 *.log
+logs/
+data/
+.agent-coder/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.bundle

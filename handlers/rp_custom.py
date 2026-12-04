@@ -53,6 +53,7 @@ def reserved_names() -> set[str]:
     names: set[str] = set(config.MODERATION_COMMANDS)
     names.update(config.CALL_COMMANDS)
     names.update(config.ADMIN_COMMANDS)
+    names.update(config.RP_LIST_ALIASES)
     names.update(
         {
             config.COMMAND_SYNC,
@@ -255,6 +256,14 @@ async def _save_new(
     commands = [
         item for item in _custom_commands(settings) if item["name"] != clean_name
     ]
+    if len(commands) >= config.MAX_CUSTOM_RP_COMMANDS:
+        await callback.answer(
+            f"Уже {config.MAX_CUSTOM_RP_COMMANDS} своих команд — "
+            "удали лишнюю~ 🌸",
+            show_alert=True,
+        )
+        await state.clear()
+        return
     commands.append(
         {"name": clean_name, "emoji": emoji, "action": action, "nsfw": nsfw}
     )
@@ -456,7 +465,7 @@ async def on_rpc_action_input(
         data = await state.get_data()
         name = str(data.get("name") or "")
         await message.answer(
-            f"Команда .{name}: действие «{action}»\n\n"
+            f"Команда .{html_utils.h(name)}: действие «{html_utils.h(action)}»\n\n"
             "Сделать её 18+ (работает только при включённых 18+ командах)?",
             reply_markup=inline.rp_custom_nsfw_keyboard(chat.chat_id),
         )

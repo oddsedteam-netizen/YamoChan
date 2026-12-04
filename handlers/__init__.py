@@ -6,7 +6,8 @@
     * :mod:`yamochan.handlers.complaints` — жалобы пользователей из главного
       меню (категория → описание → фото → подтверждение);
     * :mod:`yamochan.handlers.antiraid` — кнопки антирейда и ввод порогов;
-    * :mod:`yamochan.handlers.roleplay` — ролевые и 18+ команды;
+    * :mod:`yamochan.handlers.roleplay` — ролевые и 18+ команды, команда ``.рп``
+      со списком всех РП-команд свёрнутой цитатой;
     * :mod:`yamochan.handlers.call` — Call режим и отложенные вызовы;
     * :mod:`yamochan.handlers.start` — личные сообщения (/start, профиль);
     * :mod:`yamochan.handlers.moderation` — команды модератора с гибким

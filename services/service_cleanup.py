@@ -201,8 +201,9 @@ class ServiceCleanupQueue:
         :param bot: экземпляр бота.
         :param timeout: сколько секунд максимум ждать.
         """
-        deadline = asyncio.get_event_loop().time() + timeout
-        while self.pending and asyncio.get_event_loop().time() < deadline:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while self.pending and loop.time() < deadline:
             await self._flush_all(bot)
             if self.pending:
                 await asyncio.sleep(config.SERVICE_CLEANUP_BATCH_DELAY)

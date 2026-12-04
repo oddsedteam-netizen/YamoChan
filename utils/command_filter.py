@@ -31,6 +31,7 @@ KNOWN_COMMANDS: Final[frozenset[str]] = frozenset(
     set(config.MODERATION_COMMANDS)
     | set(config.CALL_COMMANDS)
     | set(config.ADMIN_COMMANDS)
+    | set(config.RP_LIST_ALIASES)
     | {
         config.COMMAND_SYNC,
         config.COMMAND_DIAGNOSTICS,
@@ -75,7 +76,11 @@ def split_command(
 
     head, _, tail = body.partition(" ")
     name = head.split("@", 1)[0].strip().lower()
-    if not name:
+    if not name or len(name) > config.MAX_COMMAND_NAME_LENGTH:
+        return None
+    if not any(char.isalnum() for char in name):
+        # «...», «..», «!!!», «////» — это не команда, а просто пунктуация.
+        # Без этой проверки бот отвечал «Команды «...» я не знаю~».
         return None
     return name, tail.strip()
 
@@ -84,17 +89,21 @@ def is_command_message(text: Optional[str]) -> bool:
     """Похоже ли сообщение на команду бота, а не на обычную активность.
 
     Используется счётчиками и антиспамом: «бан» без префикса — это команда,
-    а не сообщение, за которое стоит наказывать.
+    а не сообщение, за которое стоит наказывать. Мусор из знаков («...»,
+    «!!!») командой не считается: раньше такие сообщения не шли в счётчик
+    активности и бот отвечал на них как на «неизвестную команду».
 
     :param text: текст или подпись сообщения.
     """
     raw = (text or "").strip()
     if not raw:
         return False
+    parsed = split_command(raw)
+    if parsed is None:
+        return False
     if raw[0] in COMMAND_PREFIXES:
         return True
-    parsed = split_command(raw)
-    return parsed is not None and parsed[0] in KNOWN_COMMANDS
+    return parsed[0] in KNOWN_COMMANDS
 
 
 class FlexCommand(BaseFilter):

@@ -185,6 +185,36 @@ async def _toggle_antiraid(callback: CallbackQuery, db: Database, bot: Bot, chat
     await callback.answer(f"Антирейд: {'включён ✅' if new_value else 'выключен ❌'}")
 
 
+async def _toggle_antispam(
+    callback: CallbackQuery,
+    db: Database,
+    bot: Bot,
+    chat_id: int,
+) -> None:
+    """Включить или выключить антиспам (мут за флуд).
+
+    По умолчанию антиспам выключен: правило «7 сообщений за 10 секунд» в
+    живом чате срабатывает на обычную беседу, а раньше это был бессрочный бан.
+    """
+    chat = await _owner_chat(callback, db, bot, chat_id)
+    if chat is None:
+        return
+    settings = await queries.get_chat_settings(db, chat_id)
+    new_value = not antiraid_service.antispam_enabled(settings)
+    settings = await queries.update_chat_setting(
+        db, chat_id, config.ANTISPAM_ENABLED_KEY, new_value
+    )
+    if not new_value:
+        antiraid_service.antiraid_manager.forget_chat_messages(chat_id)
+    logger.info("Антиспам в чате %s переключён в %s.", chat_id, new_value)
+    await _render(
+        callback,
+        profile_service.build_antiraid_menu_text(chat, settings),
+        inline.antiraid_keyboard(chat_id, settings),
+    )
+    await callback.answer(f"Антиспам: {'включён ✅' if new_value else 'выключен ❌'}")
+
+
 async def _set_spam_mode(
     callback: CallbackQuery,
     db: Database,
@@ -308,6 +338,8 @@ async def on_antiraid_callbacks(
             await callback.answer()
         elif action == "toggle":
             await _toggle_antiraid(callback, db, bot, chat_id)
+        elif action == "antispam_toggle":
+            await _toggle_antispam(callback, db, bot, chat_id)
         elif action == "spam" and len(parts) >= 4:
             await _set_spam_mode(callback, db, bot, chat_id, parts[2])
         elif action in {"threshold", "spam_threshold"}:

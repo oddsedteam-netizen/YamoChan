@@ -20,7 +20,7 @@ from aiogram.types import ChatPermissions
 import config
 from database import queries
 from database.db import Database
-from database.models import Punishment, utcnow
+from database.models import Punishment, escape_text, utcnow
 from services import time_parser
 
 logger = logging.getLogger(__name__)
@@ -82,8 +82,10 @@ def format_target_name(full_name: Optional[str], user_id: int) -> str:
 
 
 def _reason_line(reason: Optional[str]) -> str:
-    """Строка с причиной наказания."""
-    return f"📝 Причина: {reason}" if reason else "📝 Причина: не указана"
+    """Строка с причиной наказания (причина экранируется — её пишет человек)."""
+    return (
+        f"📝 Причина: {escape_text(reason)}" if reason else "📝 Причина: не указана"
+    )
 
 
 async def _apply_ban(
@@ -188,7 +190,7 @@ async def ban_user(
     await queries.add_ban_mark(db, user_id, chat_id)
 
     message = (
-        f"✨ Пользователь <b>{target_name}</b> получил бан~ 🔨\n"
+        f"✨ Пользователь <b>{escape_text(target_name)}</b> получил бан~ 🔨\n"
         f"⏱ Срок: {duration_label}\n"
         f"{_reason_line(reason)}"
     )
@@ -224,7 +226,7 @@ async def unban_user(
     await queries.add_reputation(db, user_id, config.REPUTATION_UNBAN)
 
     message = (
-        f"💖 Пользователь <b>{target_name}</b> разбанен~ Добро пожаловать обратно!"
+        f"💖 Пользователь <b>{escape_text(target_name)}</b> разбанен~ Добро пожаловать обратно!"
     )
     return PunishmentResult(success=True, message=message)
 
@@ -272,7 +274,7 @@ async def mute_user(
     await queries.add_reputation(db, user_id, config.REPUTATION_MUTE)
 
     message = (
-        f"🤫 Пользователь <b>{target_name}</b> получил мут~\n"
+        f"🤫 Пользователь <b>{escape_text(target_name)}</b> получил мут~\n"
         f"⏱ Срок: {duration_label}\n"
         f"{_reason_line(reason)}"
     )
@@ -313,7 +315,7 @@ async def unmute_user(
     if not silent:
         await queries.add_reputation(db, user_id, config.REPUTATION_UNMUTE)
 
-    message = f"🎉 Пользователь <b>{target_name}</b> снова может говорить~"
+    message = f"🎉 Пользователь <b>{escape_text(target_name)}</b> снова может говорить~"
     return PunishmentResult(success=True, message=message)
 
 
@@ -332,7 +334,7 @@ async def warn_user(
 
     if warns_count < config.MAX_WARNS:
         message = (
-            f"⚠️ Пользователь <b>{target_name}</b> получил предупреждение "
+            f"⚠️ Пользователь <b>{escape_text(target_name)}</b> получил предупреждение "
             f"[{warns_count}/{config.MAX_WARNS}]~\n"
             f"{_reason_line(reason)}"
         )
@@ -354,7 +356,7 @@ async def warn_user(
     )
     if not ban_result.success:
         message = (
-            f"⚠️ Пользователь <b>{target_name}</b> получил "
+            f"⚠️ Пользователь <b>{escape_text(target_name)}</b> получил "
             f"[{config.MAX_WARNS}/{config.MAX_WARNS}] предупреждений~\n"
             f"{_reason_line(reason)}\n"
             f"{ban_result.message}"
@@ -363,7 +365,7 @@ async def warn_user(
 
     await queries.clear_warns(db, chat_id, user_id)
     message = (
-        f"⚠️ Пользователь <b>{target_name}</b> получил предупреждение "
+        f"⚠️ Пользователь <b>{escape_text(target_name)}</b> получил предупреждение "
         f"[{config.MAX_WARNS}/{config.MAX_WARNS}]~\n"
         f"{_reason_line(reason)}\n\n"
         f"🔨 {config.AUTO_BAN_REASON}"
@@ -387,12 +389,12 @@ async def unwarn_user(
     if removed is None:
         return PunishmentResult(
             success=False,
-            message=f"У <b>{target_name}</b> и так нет предупреждений~ ✨",
+            message=f"У <b>{escape_text(target_name)}</b> и так нет предупреждений~ ✨",
         )
     current = await queries.get_warns_count(db, chat_id, user_id)
     await queries.add_reputation(db, user_id, config.REPUTATION_UNWARN)
     message = (
-        f"💝 С пользователя <b>{target_name}</b> снят 1 варн~ "
+        f"💝 С пользователя <b>{escape_text(target_name)}</b> снят 1 варн~ "
         f"Текущие варны: [{current}/{config.MAX_WARNS}]"
     )
     return PunishmentResult(success=True, message=message, details={"warns": current})
@@ -440,7 +442,7 @@ async def kick_user(
     await queries.set_member_presence(db, chat_id, user_id, False)
     await queries.set_user_banned(db, chat_id, user_id, False)
 
-    message = f"👋 Пользователь <b>{target_name}</b> был кикнут из чата~"
+    message = f"👋 Пользователь <b>{escape_text(target_name)}</b> был кикнут из чата~"
     return PunishmentResult(success=True, message=message)
 
 

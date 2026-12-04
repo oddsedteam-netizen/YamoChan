@@ -10,6 +10,8 @@
       ``!``: без префикса обычная речь вроде «я обнял её» командой не считается);
     * один хендлер отвечает за все команды и работает по реплаю,
       ``@юзернейму`` или ID цели;
+    * ``.рп`` (``/рп``, ``!рп`` и просто «рп») присылает список всех команд
+      свёрнутой цитатой — за него отвечает :func:`handle_rp_list`;
     * NSFW-команды включаются настройкой чата ``nsfw_commands``.
 
 Настройка 18+ команд (кнопка в меню настроек чата) живёт здесь же:
@@ -24,6 +26,7 @@ from typing import Any, Final, Optional
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType, ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import BaseFilter
 from aiogram.types import CallbackQuery, Message
 
@@ -34,6 +37,7 @@ from database.models import ChatInfo, UserProfile
 from keyboards import inline
 from services import permissions, profile as profile_service, rp_commands
 from utils import command_filter, error_handler, html_utils, telegram
+from utils.dedup import EventDedup
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +246,129 @@ class RoleplayFilter(BaseFilter):
         if not rp_commands.rp_command_store.has(chat_id, name):
             return None
         return ParsedRoleplay(name=name, args=[part for part in tail.split() if part])
+
+
+RP_LIST_DEDUP: Final[EventDedup] = EventDedup(config.RP_LIST_COOLDOWN_SECONDS)
+
+
+def parse_rp_list_command(text: Optional[str]) -> bool:
+    """Это просьба показать список РП-команд?
+
+    Команда ловится с префиксом (``.рп``, ``/рп``, ``!рп``, ``.ролевые``) и
+    без него, но без префикса — только если сообщение состоит ровно из
+    команды. Иначе обычная фраза вроде «рп зачем это» вызывала бы список.
+
+    :param text: текст или подпись сообщения.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    prefixed = raw[0] in command_filter.COMMAND_PREFIXES
+    parsed = command_filter.split_command(raw)
+    if parsed is None:
+        return False
+    name, args = parsed
+    if name not in config.RP_LIST_ALIASES:
+        return False
+    return prefixed or not args
+
+
+class RpListFilter(BaseFilter):
+    """Фильтр: сообщение просит список РП-команд (``.рп`` / «рп»)."""
+
+    async def __call__(self, message: Message) -> bool:
+        """Проверить текст или подпись сообщения."""
+        return parse_rp_list_command(message.text or message.caption)
+
+
+def rp_list_sections(
+    chat_id: int,
+    nsfw_enabled: bool,
+) -> tuple[list[tuple[str, list[tuple[str, str, str]]]], str]:
+    """Собрать секции списка РП-команд и примечание под цитатой.
+
+    :param chat_id: идентификатор чата (для своих команд).
+    :param nsfw_enabled: включены ли 18+ команды в чате.
+    :returns: пара ``(секции, примечание)``; секция — ``(заголовок, команды)``,
+        команда — тройка ``(эмодзи, имя, действие)``.
+    """
+    normal = [
+        (emoji, name, action)
+        for name, (emoji, action) in NORMAL_RP_COMMANDS.items()
+    ]
+    sections: list[tuple[str, list[tuple[str, str, str]]]] = [
+        ("Обычные команды", normal)
+    ]
+
+    custom = rp_commands.rp_command_store.all_for(chat_id)
+    own = [
+        (str(item.get("emoji") or "🎭"), name, str(item.get("action") or ""))
+        for name, item in sorted(custom.items())
+        if not bool(item.get("nsfw"))
+    ]
+    if own:
+        sections.append(("Свои команды чата", own))
+
+    note = ""
+    if nsfw_enabled:
+        spicy = [
+            (emoji, name, action)
+            for name, (emoji, action) in NSFW_RP_COMMANDS.items()
+        ]
+        own_nsfw = [
+            (str(item.get("emoji") or "🔞"), name, str(item.get("action") or ""))
+            for name, item in sorted(custom.items())
+            if bool(item.get("nsfw"))
+        ]
+        sections.append((f"🔞 18+ команды ({len(spicy) + len(own_nsfw)})", spicy + own_nsfw))
+    else:
+        note = profile_service.RP_LIST_NSFW_DISABLED_NOTE
+    return sections, note
+
+
+@router.message(RpListFilter())
+async def handle_rp_list(message: Message, db: Database) -> None:
+    """Показать все РП-команды свёрнутой цитатой.
+
+    Команда доступна всем участникам: ``.рп``, ``/рп``, ``!рп`` и просто
+    ``рп`` (одним словом). Список уходит в ``<blockquote expandable>`` —
+    Telegram прячет его под «развернуть», чтобы чат не занимало простынёй.
+    Повтор чаще раза в :data:`config.RP_LIST_COOLDOWN_SECONDS` секунд
+    игнорируется: иначе один человек может залить чат списком.
+
+    :param message: сообщение с командой.
+    :param db: соединение с базой данных.
+    """
+    try:
+        chat_id = message.chat.id
+        author = message.from_user
+        author_id = int(author.id) if author is not None else 0
+        if not RP_LIST_DEDUP.mark("rp_list", chat_id, 0):
+            logger.info("Список РП-команд в чате %s запрошен слишком часто.", chat_id)
+            return
+        settings = await queries.get_chat_settings(db, chat_id)
+        sections, note = rp_list_sections(chat_id, bool(settings.get("nsfw_commands")))
+        text = profile_service.build_rp_list_text(sections, note=note)
+        try:
+            await message.reply(text)
+        except TelegramBadRequest as exc:
+            if not html_utils.is_parse_error(exc):
+                raise
+            # Старый клиент/API мог не понять «expandable» — шлём тот же
+            # список без цитаты, чтобы команда не падала с ошибкой.
+            logger.warning("Telegram отклонил свёрнутую цитату РП-списка: %s", exc)
+            fallback = text.replace("<blockquote expandable>\n", "").replace(
+                "\n</blockquote>", ""
+            )
+            await message.reply(fallback)
+        logger.info(
+            "Список РП-команд показан в чате %s по запросу %s.", chat_id, author_id or "?"
+        )
+    except Exception as exc:
+        error_handler.log_exception("РП-списке", exc)
+        await error_handler.notify_user_softly(message)
+
+
 
 
 def _user_name(user: Any) -> str:

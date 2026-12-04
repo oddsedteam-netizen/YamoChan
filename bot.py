@@ -190,11 +190,13 @@ def build_dispatcher(db: Database) -> Dispatcher:
     dispatcher.include_router(call.router)
     dispatcher.include_router(rules.router)
     dispatcher.include_router(quiet_hours.router)
-    dispatcher.include_router(start.router)
     dispatcher.include_router(diagnostics.router)
     dispatcher.include_router(self_info.router)
     dispatcher.include_router(moderation.router)
     dispatcher.include_router(faq.router)
+    # start ловит вообще любое сообщение в личке (private_fallback), поэтому
+    # подключается последним: иначе приватные хендлеры других роутеров молчат.
+    dispatcher.include_router(start.router)
     dispatcher.include_router(callbacks.router)
 
     error_handler.register_error_handlers(dispatcher)

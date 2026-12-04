@@ -176,12 +176,20 @@ async def _show_chat_detail(
     bot: Bot,
     chat_id: int,
 ) -> None:
-    """Показать карточку конкретного чата."""
+    """Показать карточку конкретного чата.
+
+    Карточка доступна владельцу и участникам этого чата: иначе любой, зная
+    ``chat_id``, мог бы подглядывать статистику чужого чата через кнопку.
+    """
     user = callback.from_user
     if user is None:
         return
     chat = await queries.get_chat(db, chat_id)
     if chat is None:
+        await callback.answer("Этот чат мне ещё не знаком~ 🌸", show_alert=True)
+        await _show_chats(callback, db)
+        return
+    if not await _can_view_chat(bot, db, chat, user.id):
         await callback.answer("Этот чат мне ещё не знаком~ 🌸", show_alert=True)
         await _show_chats(callback, db)
         return
@@ -196,22 +204,54 @@ async def _show_chat_detail(
     )
 
 
+async def _can_view_chat(
+    bot: Bot,
+    db: Database,
+    chat: ChatInfo,
+    user_id: int,
+) -> bool:
+    """Может ли пользователь видеть карточку чата.
+
+    Владелец и супер-админ — всегда. Остальным нужно быть участником чата:
+    сначала смотрим локальную запись (быстро), затем спрашиваем Telegram.
+
+    :param bot: экземпляр бота.
+    :param db: соединение с базой данных.
+    :param chat: информация о чате.
+    :param user_id: идентификатор пользователя.
+    """
+    if await _is_chat_owner(bot, db, chat, user_id):
+        return True
+    try:
+        if await queries.get_chat_user(db, chat.id, user_id) is not None:
+            return True
+    except Exception as exc:
+        error_handler.log_exception("проверке участника чата", exc)
+    member = await permissions.get_chat_member(bot, chat.id, user_id)
+    return member is not None and member.status in permissions.PRESENT_STATUSES
+
+
+
 async def _show_settings(
     callback: CallbackQuery,
     db: Database,
     bot: Bot,
     chat_id: int,
-) -> None:
-    """Показать меню настроек бота для владельца чата."""
+) -> bool:
+    """Показать меню настроек бота для владельца чата.
+
+    :returns: ``True``, если экран уже ответил на нажатие (повторный
+        ``callback.answer`` не нужен — Telegram ругается «query is too old»).
+    """
     user = callback.from_user
     if user is None:
-        return
+        return False
     chat = await queries.get_chat(db, chat_id)
     if chat is None or not await _is_chat_owner(bot, db, chat, user.id):
         await callback.answer(NO_ACCESS_TEXT, show_alert=True)
         if chat is not None:
             await _show_chat_detail(callback, db, bot, chat_id)
-        return
+        return True
 
     settings = await queries.get_chat_settings(db, chat_id)
     await _render(
@@ -219,6 +259,7 @@ async def _show_settings(
         profile_service.build_settings_text(chat, settings),
         inline.settings_keyboard(chat_id, settings),
     )
+    return False
 
 
 async def _show_commands_settings(
@@ -316,7 +357,7 @@ async def on_settings_callbacks(callback: CallbackQuery, db: Database, bot: Bot)
             return
 
         if action == "rights" and len(parts) >= 3:
-            await _show_bot_rights(callback, bot, _chat_id_from(parts[2]))
+            await _show_bot_rights(callback, db, bot, _chat_id_from(parts[2]))
             return
 
         if action == "command" and len(parts) >= 4:
@@ -327,7 +368,8 @@ async def on_settings_callbacks(callback: CallbackQuery, db: Database, bot: Bot)
             await _toggle_setting(callback, db, bot, user.id, parts[2], _chat_id_from(parts[3]))
             return
 
-        await _show_settings(callback, db, bot, _chat_id_from(parts[-1]))
+        if await _show_settings(callback, db, bot, _chat_id_from(parts[-1])):
+            return
         await callback.answer()
     except Exception as exc:
         error_handler.log_exception("кнопке настроек", exc)
@@ -348,17 +390,31 @@ def _chat_id_from(raw: str) -> int:
 
 async def _show_bot_rights(
     callback: CallbackQuery,
+    db: Database,
     bot: Bot,
     chat_id: int,
 ) -> None:
     """Показать, каких прав боту не хватает в чате (всплывающим окном).
 
+    Проверка прав бота в чужом чате — это разведка: показываем только
+    владельцу чата (или супер-админу бота).
+
     :param callback: нажатие кнопки.
+    :param db: соединение с базой данных.
     :param bot: экземпляр бота.
     :param chat_id: идентификатор чата.
     """
     if not chat_id:
         await callback.answer("Не поняла, о каком чате речь~ 🤔", show_alert=True)
+        return
+    user = callback.from_user
+    chat = await queries.get_chat(db, chat_id)
+    if (
+        user is None
+        or chat is None
+        or not await _is_chat_owner(bot, db, chat, user.id)
+    ):
+        await callback.answer(NO_ACCESS_TEXT, show_alert=True)
         return
     try:
         missing = await permissions.missing_bot_rights(bot, chat_id)

@@ -414,6 +414,11 @@ def antiraid_keyboard(chat_id: int, settings: dict[str, object]) -> InlineKeyboa
     spam_timeframe = int(settings.get("spam_msg_timeframe") or config.SPAM_DEFAULT_TIMEFRAME)
     mode = str(settings.get("antispam_mode") or config.ANTISPAM_MODE_NO_CLOSE)
     protection = bool(settings.get("antiraid_active_protection"))
+    antispam_on = bool(
+        settings.get(
+            config.ANTISPAM_ENABLED_KEY, config.ANTISPAM_DEFAULT_ENABLED
+        )
+    )
 
     builder = InlineKeyboardBuilder()
     builder.button(
@@ -425,6 +430,10 @@ def antiraid_keyboard(chat_id: int, settings: dict[str, object]) -> InlineKeyboa
             f"👥 Порог: {threshold} чел / {time_parser.human_duration(timeframe)} — изменить"
         ),
         callback_data=f"{CB_ANTIRAID}threshold:{chat_id}",
+    )
+    builder.button(
+        text=f"📨 Антиспам: {state_mark(antispam_on)}",
+        callback_data=f"{CB_ANTIRAID}antispam_toggle:{chat_id}",
     )
     builder.button(
         text=_label(

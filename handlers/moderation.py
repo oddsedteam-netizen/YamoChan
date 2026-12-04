@@ -33,7 +33,7 @@ from database import queries
 from database.db import Database
 from services import antiraid as antiraid_service
 from services import permissions, profile as profile_service, punishment, time_parser
-from utils import command_filter, error_handler, telegram
+from utils import command_filter, error_handler, html_utils, telegram
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,7 @@ UNKNOWN_COMMAND_PREFIXES: Final[tuple[str, ...]] = command_filter.COMMAND_PREFIX
 
 KNOWN_GROUP_COMMANDS: Final[frozenset[str]] = frozenset(
     set(config.MODERATION_COMMANDS)
+    | set(config.RP_LIST_ALIASES)
     | {
         config.COMMAND_SYNC,
         config.COMMAND_DIAGNOSTICS,
@@ -440,7 +441,7 @@ async def unknown_command(message: Message, bot: Bot) -> None:
         ):
             return
         await message.reply(
-            f"Команды «.{parsed.name}» я не знаю~ 🤔\n"
+            f"Команды «.{html_utils.h(parsed.name)}» я не знаю~ 🤔\n"
             "Посмотри список в /start у меня в личке!"
         )
     except Exception as exc:
