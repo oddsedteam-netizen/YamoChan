@@ -161,6 +161,16 @@ def build_main_menu_text(guarded_count: int = 0) -> str:
 
 
 CHANGELOG: Final[dict[str, str]] = {
+    "1.6.0": (
+        "• Команды работают от лица канала (тгк): модерация, РП, игры, "
+        "профиль, вызовы и ник.\n"
+        "• Новый ник: +ник Мила — имя во всех текстах вместо данных "
+        "аккаунта, сброс — -ник.\n"
+        "• Обращение по нику: .обнять @Мила.\n"
+        "• Инструкция переписана: 15 разделов с кнопками, экран раздела "
+        "не прячет остальные разделы.\n"
+        "• /help открывает инструкцию."
+    ),
     "1.5.0": (
         "• Новая игра «Мафия»: лобби в чате, роли в личке, ночные действия "
         "мафии/доктора/шерифа и дневное голосование.\n"
@@ -247,6 +257,7 @@ def build_capabilities_text() -> str:
         "📊 Профили:\n"
         "• Автоматическое создание профилей\n"
         "• .яинфо — свой профиль и статистика в чате\n"
+        "• +ник — свой ник вместо имени аккаунта (-ник — сброс)\n"
         "• Отслеживание репутации\n"
         "• Глобальные метки банов\n\n"
         "🛡 Защита:\n"
@@ -254,6 +265,7 @@ def build_capabilities_text() -> str:
         "• Обнаружение забаненных юзеров\n"
         "• Автобан после 3 варнов\n\n"
         "⚙️ Настройки через ЛС для владельца чата\n\n"
+        "📖 Полная инструкция по разделам — кнопкой ниже\n\n"
         f"{build_changelog_text()}"
         "━━━━━━━━━━━━━\n"
         f"{config.BOT_NAME} v{config.BOT_VERSION}"
@@ -324,11 +336,15 @@ def build_profile_text(
     else:
         warns_block = "⚠️ Активные варны: нет~ ✨"
 
-    parts = [
-        "👤 Твой профиль~\n",
-        f"📛 Имя: {escape_text(display_name(profile))}",
-        f"📊 Репутация: {reputation} {reputation_scale(reputation)}",
-    ]
+    nick_set = profile is not None and profile.has_nick
+    parts = ["👤 Твой профиль~\n"]
+    if nick_set:
+        # Ник заменяет имя: настоящее имя аккаунта не показываем.
+        parts.append(f"🎭 Ник: {escape_text(profile.nick.strip())}")
+    else:
+        parts.append(f"📛 Имя: {escape_text(display_name(profile))}")
+        parts.append(config.NICK_USAGE_HINT)
+    parts.append(f"📊 Репутация: {reputation} {reputation_scale(reputation)}")
     for extra in (status_line, level_line, achievements_line, games_line, favorite_line):
         if extra:
             parts.append(extra)
@@ -480,12 +496,19 @@ def build_user_info_text(
     handle = username or (profile.username if profile is not None else None)
     if hide_username:
         handle_line = "скрыт (администратор)"
+    elif profile is not None and profile.has_nick:
+        # Ник — способ остаться узнаваемым без раскрытия аккаунта.
+        handle_line = "скрыт (ник)"
     else:
         handle_line = "@" + escape_text(handle) if handle else "нет"
     lines = [
         "📋 Информация об участнике~",
         "",
-        f"📛 Имя: <b>{name}</b>",
+        (
+            f"🎭 Ник: <b>{name}</b>"
+            if profile is not None and profile.has_nick
+            else f"📛 Имя: <b>{name}</b>"
+        ),
         f"🔗 Юзернейм: {handle_line}",
         f"💬 Сообщений в чате: {format_number(messages)}",
         f"⚠️ Предупреждения: {warns}/{config.MAX_WARNS}",
@@ -565,11 +588,18 @@ def build_self_info_text(
     else:
         name = escape_text(display_name(profile, fallback_name))
         handle = username or (profile.username if profile is not None else None)
-        handle_line = "@" + escape_text(handle) if handle else "нет"
+        if profile is not None and profile.has_nick:
+            handle_line = "скрыт (ник)"
+        else:
+            handle_line = "@" + escape_text(handle) if handle else "нет"
         lines = [
             "📋 Твой профиль~",
             "",
-            f"📛 Имя: <b>{name}</b>",
+            (
+                f"🎭 Ник: <b>{name}</b>"
+                if profile is not None and profile.has_nick
+                else f"📛 Имя: <b>{name}</b>"
+            ),
             f"🔗 Юзернейм: {handle_line}",
             "",
         ]
@@ -947,8 +977,22 @@ def build_antiraid_kick_text(name: str) -> str:
 
 
 def user_mention(name: str, user_id: int) -> str:
-    """HTML-ссылка на пользователя (работает даже без юзернейма, без ID в тексте)."""
-    return f'<a href="tg://user?id={user_id}">{escape_text(name or "Участник")}</a>'
+    """HTML-ссылка на пользователя (работает даже без юзернейма, без ID в тексте).
+
+    Для персон каналов (``user_id`` отрицательный) ссылку ``tg://user``
+    Telegram открыть не сможет, поэтому имя выводится жирным без ссылки.
+
+    :param name: имя для подписи.
+    :param user_id: идентификатор пользователя или канала.
+    """
+    clean = escape_text(name or "Участник")
+    try:
+        identifier = int(user_id)
+    except (TypeError, ValueError):
+        identifier = 0
+    if identifier <= 0:
+        return f"<b>{clean}</b>"
+    return f'<a href="tg://user?id={identifier}">{clean}</a>'
 
 
 def build_antiraid_menu_text(chat: ChatInfo, settings: dict[str, object]) -> str:
@@ -1867,6 +1911,16 @@ def build_greeting_preview_note_text() -> str:
 def build_greeting_dm_failed_text() -> str:
     """Ответ, если предпросмотр нельзя прислать в личку."""
     return "Не смогла написать тебе в личку~ Открой меня и нажми /start 🌸"
+
+
+def build_greeting_preview_private_only_text() -> str:
+    """Предпросмотр приветствия от лица канала или анонимно невозможен."""
+    return (
+        "👀 Предпросмотр приветствия приходит в личные сообщения бота~\n\n"
+        "От лица канала или анонимно его показать нельзя — напиши команду "
+        "от своего аккаунта: /start → 💬 Мои чаты → нужный чат → "
+        "⚙️ Настройки → 👋 Приветствие 💕"
+    )
 
 
 def build_content_cleared_text(kind: str) -> str:

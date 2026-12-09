@@ -1,7 +1,9 @@
 """Профиль, репутация, отношения и браки.
 
-Анонимные админы и каналы сюда не допускаются: паре, репутации и профилю
-нужна постоянная личность, а раскрывать её нельзя.
+Анонимные админы сюда не допускаются: паре, репутации и профилю нужна
+постоянная личность, а раскрывать её нельзя. Сообщения от лица канала (тгк)
+наоборот поддерживаются: у канала есть свой идентификатор, поэтому он
+выступает персоной — с ником из ``+ник`` вместо данных владельца аккаунта.
 """
 
 from __future__ import annotations
@@ -18,9 +20,9 @@ import config
 from database import queries
 from database.db import Database
 from keyboards import inline
-from services import achievements, cooldown, levels, permissions, social
+from services import achievements, cooldown, levels, permissions, personas, social
 from services import profile as profile_service
-from utils import command_filter, error_handler, html_utils, telegram
+from utils import actors, command_filter, error_handler, html_utils, telegram
 
 router: Final[Router] = Router(name="social")
 router.message.filter(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
@@ -29,16 +31,23 @@ PROPOSAL_TTL = 300
 ABOUT_LIMIT = 200
 _proposals: dict[str, tuple[int, int, int, bool, float]] = {}
 
-ANON_TEXT = "Эта команда не для анонимов и каналов~ 🕶"
+ANON_TEXT = "Эта команда не для анонимов~ 🕶"
 NO_TARGET = "Ответь на сообщение человека или укажи @username~"
 
 
-def person(message: Message):
-    """Автор как обычный пользователь или None (аноним/канал/бот)."""
-    user = message.from_user
-    if message.sender_chat is not None or user is None or user.is_bot:
+def actor_of(message: Message) -> Optional[actors.Actor]:
+    """Автор сообщения: человек или персона канала (``None`` — аноним/бот).
+
+    Раньше модуль работал только с ``message.from_user``, поэтому сообщения
+    от лица канала (тгк) молча пропускались. Теперь автор приводится к
+    единому виду: у персоны канала есть свой идентификатор и ник.
+
+    :param message: входящее сообщение.
+    """
+    actor = actors.resolve_actor(message)
+    if actor is None or actor.is_anonymous:
         return None
-    return user
+    return actor
 
 
 def command(*names: str):
@@ -51,33 +60,53 @@ def command(*names: str):
     return check
 
 
-async def ready(message: Message, db: Database):
-    """Аноним, кулдаун, регистрация автора. None — команду не выполняем."""
-    user = person(message)
-    if user is None:
-        if not cooldown.acquire(message.chat.id, message.sender_chat.id if message.sender_chat else 0):
+async def ready(message: Message, db: Database) -> Optional[personas.Persona]:
+    """Проверить автора и вернуть его персону (``None`` — команду не выполняем).
+
+    Кулдаун считается по идентификатору персоны (у канала — по id канала),
+    а профиль заводится один раз: дальше ник и статистика живут в нём.
+
+    :param message: сообщение с командой.
+    :param db: соединение с базой данных.
+    """
+    chat_id = message.chat.id
+    raw_actor = actors.resolve_actor(message)
+    if raw_actor is not None and raw_actor.is_anonymous:
+        # У анонимного админа нет личности — так и говорим (один раз в окно).
+        if not cooldown.acquire(chat_id, 0):
             await message.reply(ANON_TEXT)
         return None
-    if cooldown.acquire(message.chat.id, user.id):
+    if raw_actor is None:
+        # Бот или служебный автор: команд не выполняем и не отвечаем.
         return None
-    await queries.ensure_chat(db, message.chat.id, message.chat.title)
-    await queries.ensure_user(db, user.id, user.username, user.first_name)
-    await queries.ensure_chat_user(db, message.chat.id, user.id)
-    return user
+    if cooldown.acquire(chat_id, raw_actor.key):
+        return None
+    await queries.ensure_chat(db, chat_id, message.chat.title)
+    return await personas.persona_for(db, chat_id, raw_actor)
 
 
 async def target_id(message: Message, db: Database, args: str) -> Optional[int]:
+    """Идентификатор цели: ``@username``/``@ник`` в тексте или реплай.
+
+    :param message: сообщение с командой.
+    :param db: соединение с базой данных.
+    :param args: аргументы команды.
+    """
     token = args.split()[0] if args.split() else ""
     if token.startswith("@"):
         found = await queries.get_user_by_username(db, token)
+        if found is None:
+            # Ник — единственный способ обратиться к персоне канала.
+            found = await queries.get_user_by_nick(db, token, message.chat.id)
         return found.user_id if found else None
     reply = telegram.real_reply(message)
-    if reply is None or reply.sender_chat is not None or reply.from_user is None or reply.from_user.is_bot:
+    if reply is None:
         return None
-    user = reply.from_user
-    await queries.ensure_user(db, user.id, user.username, user.first_name)
-    await queries.ensure_chat_user(db, message.chat.id, user.id)
-    return user.id
+    reply_actor = actors.resolve_actor(reply)
+    if reply_actor is None or reply_actor.is_anonymous:
+        return None
+    persona = await personas.persona_for(db, message.chat.id, reply_actor)
+    return persona.id if persona is not None else None
 
 
 async def label(bot: Bot, db: Database, chat_id: int, user_id: int) -> str:
@@ -99,16 +128,19 @@ REP_WORDS = {"+": 1, "+реп": 1, "+rep": 1, "-реп": -1, "-rep": -1}
 
 @router.message(lambda m: (m.text or "").strip().lower() in REP_WORDS and telegram.real_reply(m) is not None)
 async def reputation_vote(message: Message, db: Database, bot: Bot) -> None:
-    user = person(message)
-    if user is None:
+    """Поставить плюс или минус репутации реплаем (``+``, ``+реп``, ``-реп``)."""
+    actor = actor_of(message)
+    if actor is None:
         return
-    await queries.ensure_user(db, user.id, user.username, user.first_name)
+    persona = await personas.persona_for(db, message.chat.id, actor)
+    if persona is None:
+        return
     target = await target_id(message, db, "")
-    if target is None or target == user.id or cooldown.acquire(message.chat.id, user.id):
+    if target is None or target == persona.id or cooldown.acquire(message.chat.id, persona.id):
         return
     text = message.text.strip().lower()
     delta = REP_WORDS[text]
-    refusal, applied = await social.vote(db, message.chat.id, user.id, target, delta)
+    refusal, applied = await social.vote(db, message.chat.id, persona.id, target, delta)
     if refusal:
         # Голый «+» часто значит «согласен» — на него не ругаемся.
         if text != "+":
@@ -122,7 +154,7 @@ async def reputation_vote(message: Message, db: Database, bot: Bot) -> None:
     suffix = f" (бонус +{bonus})" if bonus > 0 else ""
     await message.reply(
         f"{'📈' if applied > 0 else '📉'} Репутация {await label(bot, db, message.chat.id, target)}: "
-        f"<b>{profile.reputation}</b>{suffix}"
+        f"<b>{profile.reputation if profile is not None else applied}</b>{suffix}"
     )
 
 
@@ -331,6 +363,9 @@ async def propose(message: Message, args: str, name: str, db: Database, bot: Bot
     who = await target_id(message, db, args)
     if who is None:
         await message.reply(NO_TARGET)
+        return
+    if who < 0:
+        await message.reply("С персоной канала отношения не завести~ 🕶")
         return
     marry = name == "брак"
     chat_id = message.chat.id

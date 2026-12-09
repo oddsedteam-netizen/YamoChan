@@ -53,8 +53,8 @@ from services import antiraid as antiraid_service
 from services import achievements, social
 from services import join_queue as join_queue_service
 from services import service_cleanup as service_cleanup_service
-from services import permissions, profile as profile_service, punishment
-from utils import command_filter, error_handler, telegram
+from services import permissions, personas, profile as profile_service, punishment
+from utils import actors, command_filter, error_handler, telegram
 from utils.dedup import EventDedup
 from handlers import antiraid as antiraid_ui
 from handlers import rules as rules_ui
@@ -196,12 +196,14 @@ class MessageCounterMiddleware(BaseMiddleware):
         """Обновить счётчики сообщений пользователя в чате и глобально.
 
         Служебные сообщения, сообщения ботов и команды модерации не считаем.
+        Сообщения от лица канала считаются за персону канала: так у неё есть
+        статистика, а данные владельца аккаунта никуда не попадают.
         """
         chat = message.chat
         if chat.type not in GROUP_CHAT_TYPES:
             return
-        author = message.from_user
-        if author is None or author.is_bot:
+        actor = actors.resolve_actor(message)
+        if actor is None or not actor.has_identity:
             return
         text = message.text or message.caption or ""
         if command_filter.is_command_message(text):
@@ -213,14 +215,14 @@ class MessageCounterMiddleware(BaseMiddleware):
             chat.title,
             telegram.resolve_members_count(chat),
         )
-        await queries.ensure_user(
-            self._db, author.id, author.username, author.first_name
-        )
+        persona = await personas.persona_for(self._db, chat.id, actor)
+        if persona is None:
+            return
         chat_count, total_count = await queries.increment_messages(
-            self._db, chat.id, author.id
+            self._db, chat.id, persona.id
         )
-        await queries.log_message(self._db, chat.id, author.id)
-        await self._reward_activity(chat.id, author.id, chat_count, total_count)
+        await queries.log_message(self._db, chat.id, persona.id)
+        await self._reward_activity(chat.id, persona.id, chat_count, total_count)
 
     async def _reward_activity(
         self, chat_id: int, user_id: int, chat_count: int, total_count: int

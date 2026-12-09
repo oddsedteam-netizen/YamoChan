@@ -188,20 +188,23 @@ def placeholder_values(
     *,
     chat_title: str = "",
     member_count: Optional[int] = None,
+    name: Optional[str] = None,
 ) -> dict[str, str]:
     """Собрать значения спец-команд для подстановки.
 
     :param user: участник (объект aiogram или что-то с ``id``/``first_name``).
     :param chat_title: название чата для ``{chat}``.
     :param member_count: количество участников для ``{count}``.
+    :param name: готовое имя участника (ник из профиля); если не задано,
+        берётся имя из Telegram.
     """
-    name = user_display_name(user)
+    display = str(name or "").strip() or user_display_name(user)
     return {
-        config.NAME_PLACEHOLDER: name,
+        config.NAME_PLACEHOLDER: display,
         # Telegram-ID в приветствиях больше не выводится: плейсхолдер {id}
         # поддерживается ради старых текстов и подставляется пустой строкой.
         config.ID_PLACEHOLDER: "",
-        config.MENTION_PLACEHOLDER: name,
+        config.MENTION_PLACEHOLDER: display,
         config.CHAT_PLACEHOLDER: str(chat_title or ""),
         config.COUNT_PLACEHOLDER: "" if member_count is None else str(int(member_count)),
     }

@@ -63,6 +63,34 @@ KNOWN_COMMANDS: Final[frozenset[str]] = frozenset(
     }
 )
 
+# Команды со знаком: «+ник» ставит ник, «-чат»/«+чат» закрывают и открывают чат.
+SIGNED_COMMANDS: Final[frozenset[str]] = frozenset(config.NICK_ALIASES) | frozenset(
+    config.CHAT_LOCK_COMMANDS
+)
+
+SIGN_PREFIXES: Final[tuple[str, ...]] = (
+    config.NICK_SIGN_SET,
+    config.NICK_SIGN_CLEAR,
+)
+
+
+def signed_command_name(text: Optional[str]) -> Optional[str]:
+    """Разобрать команду со знаком: ``+ник``, ``-чат``.
+
+    :param text: текст сообщения.
+    :returns: имя команды без знака или ``None``.
+    """
+    raw = (text or "").strip()
+    if len(raw) < 2 or raw[0] not in SIGN_PREFIXES:
+        return None
+    body = raw[1:].lstrip()
+    if not body:
+        return None
+    head, _ = split_head(body)
+    name = head.split("@", 1)[0].strip().lower()
+    return name or None
+
+
 
 def split_command(
     text: Optional[str],
@@ -123,7 +151,10 @@ def is_command_message(text: Optional[str]) -> bool:
         return False
     if raw[0] in COMMAND_PREFIXES:
         return True
-    return parsed[0] in KNOWN_COMMANDS
+    if parsed[0] in KNOWN_COMMANDS:
+        return True
+    signed = signed_command_name(raw)
+    return signed is not None and signed in SIGNED_COMMANDS
 
 
 class FlexCommand(BaseFilter):

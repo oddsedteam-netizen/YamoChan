@@ -22,14 +22,15 @@ from database.models import ChatInfo
 from keyboards import inline
 from services import antiraid as antiraid_service
 from services import permissions, profile as profile_service
-from utils import error_handler
+from utils import error_handler, faq_texts
 
 logger = logging.getLogger(__name__)
 
 router: Final[Router] = Router(name="start")
 
 PRIVATE_HINT: Final[str] = (
-    "Я понимаю только команды в чате~ 🌸\n"
+    "Тут я показываю меню и настройки~ 🌸\n"
+    "Команды работают в чате, а ник можно задать и здесь: +ник Мила\n"
     "Открой меню командой /start или добавь меня в свой чат!"
 )
 
@@ -111,15 +112,15 @@ async def cmd_start(message: Message, db: Database, bot: Bot) -> None:
 
 
 @router.message(Command("help"), F.chat.type == ChatType.PRIVATE)
-async def cmd_help(message: Message, db: Database) -> None:
-    """Показать справку о возможностях бота (``/help`` в личке)."""
+async def cmd_help(message: Message) -> None:
+    """Показать инструкцию по всем возможностям (``/help`` в личке)."""
     try:
         await message.answer(
-            profile_service.build_capabilities_text(),
-            reply_markup=inline.back_to_menu_keyboard(),
+            faq_texts.build_main_text(),
+            reply_markup=inline.faq_main_keyboard(),
         )
     except Exception as exc:
-        error_handler.log_exception("отправке справки", exc)
+        error_handler.log_exception("отправке инструкции", exc)
         await error_handler.notify_user_softly(message)
 
 

@@ -28,8 +28,8 @@ from database.db import Database
 from database.models import ChatInfo, escape_text
 from keyboards import inline
 from services import call as call_service
-from services import permissions, profile as profile_service, richtext, time_parser
-from utils import command_filter, error_handler, html_utils, telegram
+from services import permissions, personas, profile as profile_service, richtext, time_parser
+from utils import actors, command_filter, error_handler, html_utils, telegram
 from utils.dedup import EventDedup
 
 logger = logging.getLogger(__name__)
@@ -107,8 +107,17 @@ async def handle_call(
         chat_id = message.chat.id
         settings = await queries.get_chat_settings(db, chat_id)
 
-        author = message.from_user
-        author_id: Optional[int] = author.id if author is not None else None
+        if message.from_user is not None and message.from_user.is_bot:
+            # Сообщения ботов командами не считаем.
+            return
+
+        actor = actors.resolve_actor(message)
+        persona = (
+            await personas.persona_for(db, chat_id, actor)
+            if actor is not None and not actor.is_anonymous
+            else None
+        )
+        author_id: Optional[int] = persona.id if persona is not None else None
         allowed, denial = await call_service.is_call_allowed(
             bot, chat_id, author_id, settings, message=message
         )
@@ -131,9 +140,7 @@ async def handle_call(
                 )
             return
 
-        author_name: Optional[str] = author.full_name if author is not None else None
-        if author is not None and not author.is_bot:
-            await queries.ensure_user(db, author.id, author.username, author.first_name)
+        author_name: Optional[str] = persona.name if persona is not None else None
 
         thread_id = (
             message.message_thread_id

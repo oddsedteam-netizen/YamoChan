@@ -287,8 +287,13 @@ async def collect_mentions(
         if int(member.user_id) in excluded:
             skipped += 1
             continue
+        if int(member.user_id) <= 0:
+            # Персоны каналов (id отрицательный) по ссылке tg://user не
+            # отмечаются: Telegram такую ссылку не откроет.
+            skipped += 1
+            continue
         profile = profiles.get(member.user_id)
-        name = profile.first_name if profile is not None else ""
+        name = profile.display_name if profile is not None else ""
         mentions.append(build_mention(name or "", member.user_id, settings))
     if skipped:
         logger.info(

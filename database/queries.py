@@ -82,6 +82,77 @@ async def get_user_by_username(db: Database, username: str) -> Optional[UserProf
     return UserProfile.from_row(row) if row is not None else None
 
 
+async def set_user_nick(db: Database, user_id: int, nick: str) -> str:
+    """Сохранить ник пользователя (пустая строка — сбросить ник).
+
+    Ник один на всё: он одинаково показывается в чатах, в личном профиле
+    и для действий от лица канала. Рядом хранится ключ поиска — SQLite не
+    умеет ``LOWER()`` для кириллицы, поэтому ник приводится заранее.
+
+    :param db: соединение с базой данных.
+    :param user_id: идентификатор пользователя или канала.
+    :param nick: новый ник (``""`` — вернуть настоящее имя).
+    :returns: сохранённое значение ника.
+    """
+    clean = " ".join(str(nick or "").split())
+    await ensure_user(db, int(user_id))
+    await db.execute(
+        "UPDATE users SET nick = ?, nick_key = ? WHERE user_id = ?",
+        (clean, clean.casefold(), int(user_id)),
+    )
+    return clean
+
+
+async def get_user_by_nick(
+    db: Database,
+    nick: str,
+    chat_id: Optional[int] = None,
+) -> Optional[UserProfile]:
+    """Найти пользователя по нику (без учёта регистра, в том числе кириллицы).
+
+    Ник нужен, чтобы можно было обратиться к человеку, у которого нет
+    ``@username`` (например, к персоне канала): ``.обнять @ник``.
+
+    :param db: соединение с базой данных.
+    :param nick: ник (можно с ``@``).
+    :param chat_id: если задан, сначала ищем среди участников этого чата.
+    """
+    clean = " ".join(str(nick or "").strip().lstrip("@").split())
+    if not clean:
+        return None
+    key = clean.casefold()
+    if chat_id is not None:
+        row = await db.fetch_one(
+            """
+            SELECT u.* FROM users u
+              JOIN chat_users c ON c.user_id = u.user_id
+             WHERE c.chat_id = ? AND u.nick_key != '' AND u.nick_key = ?
+             ORDER BY u.total_messages DESC, u.user_id ASC
+             LIMIT 1
+            """,
+            (int(chat_id), key),
+        )
+        if row is not None:
+            return UserProfile.from_row(row)
+    row = await db.fetch_one(
+        "SELECT * FROM users WHERE nick_key != '' AND nick_key = ? "
+        "ORDER BY total_messages DESC, user_id ASC LIMIT 1",
+        (key,),
+    )
+    return UserProfile.from_row(row) if row is not None else None
+
+
+async def find_nick_owner(db: Database, nick: str) -> Optional[int]:
+    """Идентификатор того, кто уже занял ник (``None`` — ник свободен).
+
+    :param db: соединение с базой данных.
+    :param nick: проверяемый ник.
+    """
+    profile = await get_user_by_nick(db, nick)
+    return int(profile.user_id) if profile is not None else None
+
+
+
 async def add_reputation(db: Database, user_id: int, delta: int) -> int:
     """Изменить репутацию пользователя и вернуть новое значение."""
     await db.execute(

@@ -311,7 +311,7 @@ async def on_profile_callbacks(callback: CallbackQuery, db: Database) -> None:
             await _render(
                 callback,
                 profile_service.build_capabilities_text(),
-                inline.back_to_menu_keyboard(),
+                inline.capabilities_keyboard(),
             )
         else:
             await _show_profile(callback, db)

@@ -22,7 +22,7 @@ import config
 from database import queries
 from database.db import Database
 from services import permissions, profile as profile_service, richtext
-from utils import command_filter, error_handler
+from utils import actors, command_filter, error_handler
 
 logger = logging.getLogger(__name__)
 
@@ -99,13 +99,15 @@ async def cmd_diagnostics(message: Message, db: Database, bot: Bot) -> None:
     :param db: соединение с базой данных.
     :param bot: экземпляр бота.
     """
-    user = message.from_user
     chat_id = message.chat.id
-    if user is None:
+    actor = actors.resolve_actor(message)
+    if actor is None:
         return
 
     try:
-        if not await permissions.is_admin_or_anon(bot, chat_id, user.id, message):
+        if not await permissions.is_admin_or_anon(
+            bot, chat_id, actor.actor_id, message
+        ):
             await message.reply(profile_service.build_diagnostics_not_admin_text())
             return
 

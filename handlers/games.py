@@ -37,6 +37,7 @@ HELP = (
     "<code>.игры вкл</code> / <code>выкл</code> — админам\n\n"
     "👤 <code>.профиль</code>, <code>.ачивки</code>, <code>.настройки</code>, "
     "<code>.осебе текст</code>, <code>+реп</code> реплаем, <code>.топреп</code>\n"
+    "🎭 <code>+ник Мила</code> — свой ник, <code>-ник</code> — сброс\n"
     "❤️ <code>.отношения</code>, <code>.брак</code>, <code>.расстаться</code>, "
     "<code>.развод да</code>, <code>.браки</code>\n"
     "📊 <code>.опрос Вопрос | да | нет</code> (<code>.опрос открытый …</code> — с именами)"
@@ -191,6 +192,9 @@ async def duel(message: Message, args: str, db: Database, bot: Bot) -> None:
     bet = parse_bet(args)
     rest = " ".join(args.split()[1:])
     who = await target_id(message, db, rest)
+    if who is not None and who < 0:
+        await message.reply("Это персона канала — дуэль с каналом не получится~ 💕")
+        return
     if not bet or who is None or who == user.id:
         await message.reply("Пример: <code>.дуэль 50</code> реплаем на соперника")
         return

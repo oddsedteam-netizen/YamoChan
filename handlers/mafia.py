@@ -33,7 +33,7 @@ from database import queries
 from database.db import Database
 from handlers.social import command, label, ready
 from services import achievements, social
-from utils import error_handler, html_utils
+from utils import actors, error_handler, html_utils
 
 router: Final[Router] = Router(name="mafia")
 router.message.filter(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
@@ -274,6 +274,14 @@ async def mafia_command(
     message: Message, args: str, name: str, db: Database, bot: Bot
 ) -> None:
     """``.мафия`` — лобби, ``.мафия старт`` / ``стоп`` / ``правила``."""
+    actor = actors.resolve_actor(message)
+    if actor is not None and actor.is_channel:
+        # Роли раздаются в личку: у канала личных сообщений с ботом нет.
+        await message.reply(
+            "🎭 От имени канала в мафию не поиграть~ "
+            "Роли приходят в личку, напиши команду от своего аккаунта 💕"
+        )
+        return
     user = await ready(message, db)
     if user is None or not await enabled(message, db):
         return

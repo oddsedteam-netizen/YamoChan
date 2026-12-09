@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS users (
     user_id             INTEGER PRIMARY KEY,
     username            TEXT,
     first_name          TEXT,
+    nick                TEXT    NOT NULL DEFAULT '',
+    nick_key            TEXT    NOT NULL DEFAULT '',
     reputation          INTEGER NOT NULL DEFAULT 0,
     total_messages      INTEGER NOT NULL DEFAULT 0,
     is_globally_banned  INTEGER NOT NULL DEFAULT 0,
@@ -193,6 +195,10 @@ CREATE INDEX IF NOT EXISTS idx_rep_awards_user      ON rep_awards (user_id, day)
 
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("users", "is_spammer", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "nick", "TEXT NOT NULL DEFAULT ''"),
+    # Ключ поиска ника: SQLite не умеет LOWER() для кириллицы, поэтому
+    # сравниваем заранее приведённое значение (casefold).
+    ("users", "nick_key", "TEXT NOT NULL DEFAULT ''"),
     ("chat_users", "is_raid_suspect", "INTEGER NOT NULL DEFAULT 0"),
 )
 

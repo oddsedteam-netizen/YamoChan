@@ -37,8 +37,8 @@ from database import queries
 from database.db import Database
 from database.models import ChatInfo, UserProfile
 from keyboards import inline
-from services import cooldown, permissions, profile as profile_service, rp_commands
-from utils import command_filter, error_handler, html_utils, telegram
+from services import cooldown, permissions, personas, profile as profile_service, rp_commands
+from utils import actors, command_filter, error_handler, html_utils, telegram
 from utils.dedup import EventDedup
 
 logger = logging.getLogger(__name__)
@@ -548,6 +548,9 @@ async def resolve_target(
     if candidate.startswith("@"):
         profile = await queries.get_user_by_username(db, candidate)
         if profile is None:
+            # Ник из «+ник» — единственная цель у персоны канала.
+            profile = await queries.get_user_by_nick(db, candidate, message.chat.id)
+        if profile is None:
             return None, "", UNKNOWN_TARGET_TEXT
         return (profile.user_id, profile.display_name), rest, None
 
@@ -591,7 +594,7 @@ def build_action_text(
     sender_link = actor_label or profile_service.user_mention(sender_name, sender_id)
     target_link = (
         profile_service.user_mention(target_name, target_id)
-        if target_id
+        if target_id > 0
         else f"<b>{html_utils.h(target_name)}</b>"
     )
     base = f"{emoji} {sender_link} {action} {target_link}~"
@@ -624,7 +627,10 @@ async def handle_roleplay(
         sender = message.from_user
         if getattr(message, "is_automatic_forward", None) is True:
             return  # пост привязанного канала — не команда
-        anonymous = await permissions.is_anonymous_admin_sender(bot, chat_id, message)
+        actor = actors.resolve_actor(message)
+        # Анонимен только пост от имени самого чата: у персоны канала (тгк)
+        # есть видимая подпись, поэтому её действия подписываются ником.
+        anonymous = actor is not None and actor.is_anonymous
         channel = None
         sender_chat = getattr(message, "sender_chat", None)
         if not anonymous and sender_chat is not None and sender_chat.id != chat_id:
@@ -634,6 +640,10 @@ async def handle_roleplay(
                 return
 
         settings = await queries.get_chat_settings(db, chat_id)
+        if actor is not None and actor.has_identity:
+            # Персона канала тоже должна попасть в базу: у неё есть ник и
+            # статистика, а данных владельца аккаунта мы не сохраняем.
+            await personas.ensure_actor_in_chat(db, chat_id, actor)
         resolved = resolve_roleplay(chat_id, command.name, settings)
         if resolved is None:
             return
@@ -659,7 +669,10 @@ async def handle_roleplay(
             # Анонимный админ поста: имени нет по определению — только «Админ».
             actor_label = config.RP_ADMIN_LABEL
         elif channel is not None:
-            actor_label = f"<b>{html_utils.h(channel.title or 'канал')}</b>"
+            channel_name = await personas.actor_display_name(
+                db, actor, fallback=channel.title or "канал"
+            )
+            actor_label = f"<b>{html_utils.h(channel_name)}</b>"
         elif sender is not None:
             sender_id = int(sender.id)
             await queries.ensure_user(db, sender.id, sender.username, sender.first_name)

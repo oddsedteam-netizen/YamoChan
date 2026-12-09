@@ -20,6 +20,8 @@
       инлайн-кнопки приветствия и превентивные муты помеченным;
     * :mod:`yamochan.handlers.self_info` — команда ``.яинфо``: карточка
       профиля того, кто её вызвал;
+    * :mod:`yamochan.handlers.nickname` — команда ``+ник`` / ``-ник``: свой
+      ник вместо данных аккаунта (в том числе для персоны канала);
     * :mod:`yamochan.handlers.faq` — гайд FAQ по разделам бота;
     * :mod:`yamochan.handlers.mafia` — игра «Мафия»: лобби, роли в личке,
       ночные действия и дневное голосование;
@@ -40,6 +42,7 @@ __all__ = [
     "games",
     "mafia",
     "moderation",
+    "nickname",
     "quiet_hours",
     "roleplay",
     "rp_custom",

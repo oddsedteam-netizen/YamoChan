@@ -32,8 +32,8 @@ import config
 from database import queries
 from database.db import Database
 from services import antiraid as antiraid_service
-from services import cooldown, permissions, profile as profile_service, punishment, time_parser
-from utils import command_filter, error_handler, html_utils, telegram
+from services import cooldown, permissions, personas, profile as profile_service, punishment, time_parser
+from utils import actors, command_filter, error_handler, html_utils, telegram
 
 logger = logging.getLogger(__name__)
 
@@ -198,14 +198,17 @@ class ChatLockFilter(BaseFilter):
 async def _stored_name(db: Database, user_id: int, fallback: str) -> str:
     """Взять сохранённое имя пользователя, иначе использовать запасное.
 
+    Сохранённое имя — это ник (если задан) или настоящее имя из профиля:
+    повторяет логику :attr:`database.models.UserProfile.display_name`.
+
     :param db: соединение с базой.
     :param user_id: идентификатор пользователя.
     :param fallback: имя из Telegram.
     """
     try:
         stored = await queries.get_user(db, user_id)
-        if stored is not None and stored.first_name:
-            return stored.first_name
+        if stored is not None and (stored.has_nick or stored.first_name):
+            return stored.display_name
     except Exception as exc:
         error_handler.log_exception("получении имени пользователя", exc)
     return fallback
@@ -239,7 +242,12 @@ async def resolve_target(
             return target, list(args), None
         sender_chat = reply.sender_chat
         if sender_chat is not None and sender_chat.id != chat.id:
-            name = sender_chat.title or f"канал {sender_chat.id}"
+            profile = await queries.get_user(db, int(sender_chat.id))
+            name = (
+                (profile.display_name if profile is not None else "")
+                or sender_chat.title
+                or f"канал {sender_chat.id}"
+            )
             return CommandTarget(sender_chat.id, name), list(args), None
         return None, list(args), config.NO_TARGET_MESSAGE
 
@@ -251,6 +259,9 @@ async def resolve_target(
 
     if token.startswith("@"):
         stored = await queries.get_user_by_username(db, token)
+        if stored is None:
+            # Ник из «+ник» — вторая попытка: у персоны канала нет @username.
+            stored = await queries.get_user_by_nick(db, token, chat.id)
         if stored is None:
             return (
                 None,
@@ -451,7 +462,10 @@ async def handle_moderation_command(
     try:
         rights = await permissions.check_moderation_rights(bot, message)
         settings = await queries.get_chat_settings(db, chat_id)
-        actor_id = message.from_user.id if message.from_user else 0
+        # Автор команды: человек или персона канала (тгк). У анонимного
+        # админа личности нет — там остаётся 0.
+        actor = actors.resolve_actor(message)
+        actor_id = actor.key if actor is not None else 0
         allowed, denial = await permissions.check_mod_permission(
             bot,
             db,
@@ -480,13 +494,10 @@ async def handle_moderation_command(
             message.chat.title,
             telegram.resolve_members_count(message.chat),
         )
-        if message.from_user is not None and not message.from_user.is_bot:
-            await queries.ensure_user(
-                db,
-                message.from_user.id,
-                message.from_user.username,
-                message.from_user.first_name,
-            )
+        if actor is not None:
+            # Обычный пользователь и персона канала получают профиль и запись
+            # участника: иначе канал не попадёт в списки и статистику.
+            await personas.ensure_actor_in_chat(db, chat_id, actor)
         chat_info = await queries.get_chat(db, chat_id)
         if chat_info is None or chat_info.owner_id is None:
             await permissions.sync_chat_owner(bot, db, chat_id)
@@ -587,16 +598,20 @@ async def handle_chat_lock(
 
 @router.message(F.chat.type.in_(GROUP_CHAT_TYPES), UnknownCommandFilter())
 async def unknown_command(message: Message, bot: Bot) -> None:
-    """Подсказать, что за команда неизвестна (только для админов)."""
+    """Подсказать, что за команда неизвестна (только для админов).
+
+    Работает и для сообщений от лица канала: персона канала-администратора
+    тоже получает подсказку, а не тишину.
+    """
     try:
         parsed = parse_command(message.text)
         if parsed is None:
             return
-        author_id = message.from_user.id if message.from_user else 0
-        if not author_id:
+        actor = actors.resolve_actor(message)
+        if actor is None:
             return
         if not await permissions.is_admin_or_anon(
-            bot, message.chat.id, author_id, message
+            bot, message.chat.id, actor.actor_id, message
         ):
             return
         await message.reply(
@@ -627,12 +642,14 @@ async def cmd_sync(message: Message, db: Database, bot: Bot) -> None:
     на :data:`config.ADMIN_CACHE_TTL` секунд, а после синхронизации бот сразу
     считает права правильно и никого лишнего не отмечает в вызовах.
 
-    Доступна администраторам чата и супер-админам бота (и владельцу).
+    Доступна администраторам чата и супер-админам бота (и владельцу),
+    в том числе при отправке от лица канала.
     """
     try:
-        user = message.from_user
-        if user is None:
+        actor = actors.resolve_actor(message)
+        if actor is None:
             return
+        actor_id = actor.key
 
         chat_id = message.chat.id
         settings = await queries.get_chat_settings(db, chat_id)
@@ -641,7 +658,7 @@ async def cmd_sync(message: Message, db: Database, bot: Bot) -> None:
             bot,
             db,
             chat_id,
-            user.id,
+            actor_id,
             config.COMMAND_SYNC,
             settings,
             message=message,
@@ -664,7 +681,7 @@ async def cmd_sync(message: Message, db: Database, bot: Bot) -> None:
         logger.info(
             "Синхронизация чата %s выполнена (%s): админов %s, владелец %s.",
             chat_id,
-            user.id,
+            rights.actor_label,
             len(admin_ids),
             "определён" if owner_id else "не определён",
         )

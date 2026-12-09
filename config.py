@@ -27,7 +27,7 @@ load_dotenv(dotenv_path=LOCAL_ENV_FILE, override=True)
 
 BOT_TOKEN: Final[str] = os.getenv("BOT_TOKEN", "").strip()
 BOT_NAME: Final[str] = "YamoChan"
-BOT_VERSION: Final[str] = "1.5.0"
+BOT_VERSION: Final[str] = "1.6.0"
 
 DB_PATH: Final[Path] = Path(
     os.getenv("DB_PATH", str(BASE_DIR / "data" / "yamochan.db"))
@@ -298,6 +298,42 @@ CALL_NO_MENTIONS_MESSAGE: Final[str] = (
 
 COMMAND_RULES: Final[str] = "правила"
 COMMAND_GREETING: Final[str] = "приветствие"
+
+COMMAND_NICK: Final[str] = "ник"
+NICK_ALIASES: Final[tuple[str, ...]] = (COMMAND_NICK, "nick", "никнейм")
+NICK_SIGN_SET: Final[str] = "+"
+NICK_SIGN_CLEAR: Final[str] = "-"
+NICK_MIN_LENGTH: Final[int] = 2
+NICK_MAX_LENGTH: Final[int] = 24
+NICK_SAVED_TEXT: Final[str] = (
+    "🎭 Ник сохранён: <b>{nick}</b>\n\n"
+    "Теперь во всех действиях и в профиле будет это имя — "
+    "настоящее имя, юзернейм и ID я не показываю~ 💕"
+)
+NICK_CLEARED_TEXT: Final[str] = (
+    "🎭 Ник сброшен — снова показываю имя из Telegram~"
+)
+NICK_ABSENT_TEXT: Final[str] = (
+    "🎭 Ник у тебя не задан~ Поставь его так: <code>+ник Мила</code>"
+)
+NICK_EMPTY_TEXT: Final[str] = (
+    "Напиши ник после команды~\nПример: <code>+ник Мила</code>"
+)
+NICK_INVALID_TEXT: Final[str] = (
+    "Такой ник не подойдёт~ Нужно от {min} до {max} символов: "
+    "буквы, цифры, пробел, «_» или «-» 🌸"
+)
+NICK_TAKEN_TEXT: Final[str] = "Этот ник уже занят~ Придумай другой 🌸"
+NICK_RESERVED_TEXT: Final[str] = (
+    "Это слово — команда бота, его нельзя занять~ Попробуй другое 🌸"
+)
+NICK_ANON_TEXT: Final[str] = (
+    "Анонимному админу ник не нужен — он и так скрыт~ 🕶"
+)
+NICK_USAGE_HINT: Final[str] = (
+    "🎭 Свой ник: <code>+ник Мила</code> (сброс — <code>-ник</code>)"
+)
+
 RICH_TEXT_LIMIT: Final[int] = 3900
 NAME_PLACEHOLDER: Final[str] = "{name}"
 ID_PLACEHOLDER: Final[str] = "{id}"

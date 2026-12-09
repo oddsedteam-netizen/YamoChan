@@ -1,12 +1,13 @@
-"""FAQ: гайд по возможностям бота для владельца чата.
+"""Инструкция: гайд по всем возможностям бота.
 
-Раздел живёт в личке: вход — кнопка «❓ FAQ» в главном меню, дальше список
-разделов и тексты-подсказки. Тексты хранятся в
-:mod:`yamochan.utils.faq_texts`, клавиатуры — в
+Раздел живёт в личке: вход — кнопка «📖 ИНСТРУКЦИЯ» в главном меню или
+`/help`. Дальше — список разделов: нажатие редактирует сообщение, а кнопки
+всех остальных разделов остаются на месте (открытый помечен галочкой).
+Тексты хранятся в :mod:`yamochan.utils.faq_texts`, клавиатуры — в
 :mod:`yamochan.keyboards.inline`.
 
 Маршрутизация ``callback_data``:
-    * ``faq:main`` — список разделов (туда же ведёт «🔙 К разделам FAQ»);
+    * ``faq:main`` — главный экран (туда же ведёт «🔙 Назад в меню»);
     * ``faq:section:{id}`` — конкретный раздел гайда.
 
 Возврат в главное меню бота — кнопка ``back:main`` (её обрабатывает
@@ -35,7 +36,7 @@ async def _render(
     text: str,
     markup: InlineKeyboardMarkup,
 ) -> None:
-    """Показать экран FAQ вместо текущего сообщения.
+    """Показать экран инструкции вместо текущего сообщения.
 
     Если сообщение отредактировать нельзя (устарело, недоступно или текст
     не изменился), бот отправляет новое сообщение или обновляет клавиатуру.
@@ -57,17 +58,17 @@ async def _render(
                     reply_markup=markup,
                 )
             except Exception as exc:
-                error_handler.log_exception("отправке экрана FAQ", exc)
+                error_handler.log_exception("отправке экрана инструкции", exc)
         return
     try:
         await telegram.render_screen(message, text, markup)
     except Exception as exc:
-        error_handler.log_exception("обновлении экрана FAQ", exc)
+        error_handler.log_exception("обновлении экрана инструкции", exc)
 
 
 @router.callback_query(F.data == f"{inline.CB_FAQ}main")
 async def faq_main(callback: CallbackQuery) -> None:
-    """Показать главный экран FAQ со списком разделов."""
+    """Показать главный экран инструкции со списком разделов."""
     try:
         await _render(
             callback,
@@ -76,26 +77,29 @@ async def faq_main(callback: CallbackQuery) -> None:
         )
         await callback.answer()
     except Exception as exc:
-        error_handler.log_exception("показе главного экрана FAQ", exc)
+        error_handler.log_exception("показе главного экрана инструкции", exc)
         await error_handler.notify_user_softly(callback)
 
 
 @router.callback_query(F.data.startswith(f"{inline.CB_FAQ}section:"))
 async def faq_section(callback: CallbackQuery) -> None:
-    """Показать выбранный раздел FAQ.
+    """Показать выбранный раздел инструкции.
+
+    Сообщение редактируется, а клавиатура остаётся полной: все разделы
+    видны, открытый помечен галочкой — можно читать подряд.
 
     Формат ``callback_data``: ``faq:section:{идентификатор}``.
     """
     try:
         parts = (callback.data or "").split(":", 2)
         section_id = parts[2] if len(parts) > 2 else ""
-        text = faq_texts.FAQ_TEXTS.get(section_id)
-        if text is None:
-            logger.info("Неизвестный раздел FAQ: %r", callback.data)
+        text = faq_texts.build_section_text(section_id)
+        if not text:
+            logger.info("Неизвестный раздел инструкции: %r", callback.data)
             await callback.answer("Раздел не найден~ 🤔", show_alert=True)
             return
-        await _render(callback, text, inline.faq_section_keyboard())
+        await _render(callback, text, inline.faq_section_keyboard(section_id))
         await callback.answer()
     except Exception as exc:
-        error_handler.log_exception("показе раздела FAQ", exc)
+        error_handler.log_exception("показе раздела инструкции", exc)
         await error_handler.notify_user_softly(callback)

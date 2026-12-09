@@ -131,13 +131,39 @@ def flag(row: Mapping[str, Any], name: str, default: bool = False) -> bool:
         return default
 
 
+def text_field(row: Mapping[str, Any], name: str, default: str = "") -> str:
+    """Прочитать строковое поле из строки запроса без падений.
+
+    Как и :func:`flag`, терпит отсутствие колонки: базы прежних версий бота
+    ещё не знают новых полей, а бот должен работать и на них.
+
+    :param row: строка результата SQL-запроса.
+    :param name: имя колонки.
+    :param default: что вернуть, если колонки нет или значение пустое.
+    """
+    try:
+        value = row[name]
+    except (KeyError, IndexError, TypeError):
+        return default
+    if value is None:
+        return default
+    return str(value)
+
+
 @dataclass(slots=True)
 class UserProfile:
-    """Глобальный профиль пользователя (таблица ``users``)."""
+    """Глобальный профиль пользователя (таблица ``users``).
+
+    Ник (``nick``) задаётся командой ``+ник`` и заменяет настоящее имя
+    пользователя во всех текстах бота: профиле, РП-командах, наказаниях,
+    вызовах и списках. Пока ник задан, настоящее имя, ``@username`` и
+    Telegram-ID не показываются.
+    """
 
     user_id: int
     username: Optional[str] = None
     first_name: Optional[str] = None
+    nick: str = ""
     reputation: int = 0
     total_messages: int = 0
     is_globally_banned: bool = False
@@ -146,12 +172,20 @@ class UserProfile:
     created_at: Optional[datetime] = None
 
     @property
+    def has_nick(self) -> bool:
+        """Задан ли у профиля ник (командой ``+ник``)."""
+        return bool(self.nick.strip())
+
+    @property
     def display_name(self) -> str:
-        """Человекочитаемое имя пользователя без юзернейма и без ID.
+        """Человекочитаемое имя: ник, иначе имя, без юзернейма и без ID.
 
         Юзернейм (``@username``) и Telegram-ID в текстах бота не показываются
         никогда: это персональные данные, их нельзя раскрывать в сообщениях.
         """
+        nick = self.nick.strip()
+        if nick:
+            return nick
         return self.first_name or "Пользователь"
 
     @property
@@ -166,6 +200,7 @@ class UserProfile:
             user_id=int(row["user_id"]),
             username=row["username"],
             first_name=row["first_name"],
+            nick=text_field(row, "nick"),
             reputation=int(row["reputation"] or 0),
             total_messages=int(row["total_messages"] or 0),
             is_globally_banned=bool(row["is_globally_banned"]),
@@ -173,6 +208,7 @@ class UserProfile:
             ban_marks=_load_json_list(row["ban_marks"]),
             created_at=from_iso(row["created_at"]),
         )
+
 
 
 @dataclass(slots=True)

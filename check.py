@@ -16,6 +16,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -518,6 +519,7 @@ def check_imports() -> None:
         "services.rp_commands",
         "services.service_cleanup",
         "services.permissions",
+        "services.personas",
         "services.punishment",
         "services.call",
         "services.admin",
@@ -538,6 +540,7 @@ def check_imports() -> None:
         "handlers.self_info",
         "handlers.call",
         "handlers.moderation",
+        "handlers.nickname",
         "handlers.admin_panel",
         "handlers.complaints",
         "handlers.antiraid",
@@ -545,6 +548,8 @@ def check_imports() -> None:
         "handlers.faq",
         "handlers.start",
         "utils.command_filter",
+        "utils.actors",
+        "utils.nicknames",
         "utils.telegram",
         "utils.lock",
         "utils.dedup",
@@ -677,6 +682,201 @@ def check_privacy() -> None:
         self_card,
     )
 
+    nick_profile = UserProfile(user_id=user_id, first_name="Тестовый", nick="Мила")
+    nick_card = profile_service.build_user_info_text(
+        nick_profile, chat_user, [], "Тестовый", "secret_login"
+    )
+    check(
+        "ник: .инфо показывает ник и скрывает @username",
+        "Мила" in nick_card and "secret_login" not in nick_card,
+        nick_card,
+    )
+    nick_self = profile_service.build_self_info_text(
+        nick_profile, chat_user, {}, [], "Тестовый", "secret_login"
+    )
+    check(
+        "ник: .яинфо показывает ник и скрывает @username",
+        "Мила" in nick_self
+        and "secret_login" not in nick_self
+        and str(user_id) not in nick_self,
+        nick_self,
+    )
+    nick_prof = profile_service.build_profile_text(nick_profile, {}, [], {}, 0)
+    check(
+        "ник: карточка профиля показывает ник",
+        "Мила" in nick_prof and str(user_id) not in nick_prof,
+        nick_prof,
+    )
+
+
+def check_nicknames() -> None:
+    """Проверить команду «+ник»: разбор, проверку и подстановку в профиль."""
+    from database.models import UserProfile
+    from services import personas
+    from utils import actors as actors_module, command_filter, nicknames
+
+    check(
+        "+ник Мила распознан",
+        nicknames.parse_nick_command("+ник Мила") == (True, "Мила"),
+    )
+    check("-ник — сброс", nicknames.parse_nick_command("-ник") == (False, ""))
+    check(
+        "ник из двух слов",
+        nicknames.parse_nick_command("+ник  Мила  Ким ") == (True, "Мила Ким"),
+    )
+    check("+чат — не ник", nicknames.parse_nick_command("+чат") is None)
+    check("+реп — не ник", nicknames.parse_nick_command("+реп") is None)
+    check("одинокий «+» — не ник", nicknames.parse_nick_command("+") is None)
+
+    check("ник: обычный подходит", nicknames.nick_problem("Мила") is None)
+    check("ник: короткий", nicknames.nick_problem("Я") == "short")
+    check("ник: длинный", nicknames.nick_problem("я" * 50) == "long")
+    check("ник: разметка запрещена", nicknames.nick_problem("<b>Мила") == "chars")
+    check("ник: команда занята", nicknames.nick_problem("бан") == "reserved")
+    check("+ник — команда для счётчика", command_filter.is_command_message("+ник Мила"))
+    check("-ник — тоже команда", command_filter.is_command_message("-ник"))
+
+    check(
+        "профиль: ник важнее имени",
+        UserProfile(user_id=1, first_name="Вася", nick="Мила").display_name == "Мила",
+    )
+    check(
+        "профиль: без ника — имя",
+        UserProfile(user_id=1, first_name="Вася").display_name == "Вася",
+    )
+    check("профиль: has_nick", UserProfile(user_id=1, nick="Мила").has_nick)
+    check(
+        "юзернейм скрыт при нике",
+        personas.visible_username(UserProfile(user_id=1, nick="Мила"), "vasya") is None,
+    )
+    check(
+        "юзернейм виден без ника",
+        personas.visible_username(UserProfile(user_id=1), "vasya") == "vasya",
+    )
+
+    chat = SimpleNamespace(id=-100500, title="Чат", type="supergroup")
+    channel = SimpleNamespace(id=-100777, title="Тгк", type="channel", username=None)
+    person = SimpleNamespace(id=42, first_name="Вася", username="vasya", is_bot=False)
+
+    channel_actor = actors_module.resolve_actor(
+        SimpleNamespace(chat=chat, sender_chat=channel, from_user=None)
+    )
+    check(
+        "канал: автор — персона канала",
+        channel_actor is not None
+        and channel_actor.is_channel
+        and channel_actor.actor_id == -100777
+        and channel_actor.name == "Тгк",
+        str(channel_actor),
+    )
+    user_actor = actors_module.resolve_actor(
+        SimpleNamespace(chat=chat, sender_chat=None, from_user=person)
+    )
+    check(
+        "пользователь: автор — человек",
+        user_actor is not None and user_actor.is_user and user_actor.actor_id == 42,
+        str(user_actor),
+    )
+    anon_actor = actors_module.resolve_actor(
+        SimpleNamespace(
+            chat=chat,
+            sender_chat=SimpleNamespace(id=-100500, type="supergroup"),
+            from_user=None,
+        )
+    )
+    check(
+        "анонимный админ — без личности",
+        anon_actor is not None
+        and anon_actor.is_anonymous
+        and not anon_actor.has_identity,
+        str(anon_actor),
+    )
+    bot_actor = actors_module.resolve_actor(
+        SimpleNamespace(
+            chat=chat,
+            sender_chat=None,
+            from_user=SimpleNamespace(id=7, is_bot=True),
+        )
+    )
+    check("бот — не автор", bot_actor is None)
+
+
+def check_instruction() -> None:
+    """Проверить разделы инструкции и её клавиатуры."""
+    from keyboards import inline
+    from services import richtext
+    from utils import faq_texts
+
+    ids = faq_texts.section_ids()
+    check("инструкция: разделов много", len(ids) >= 12, str(len(ids)))
+    check("инструкция: id уникальны", len(ids) == len(set(ids)))
+    missing = [key for key in ids if key not in faq_texts.FAQ_TEXTS]
+    check("инструкция: у всех разделов есть текст", not missing, ", ".join(missing))
+    empty = [key for key, text in faq_texts.FAQ_TEXTS.items() if len(text.strip()) < 80]
+    check("инструкция: тексты не пустые", not empty, ", ".join(empty))
+    long_sections = [
+        key
+        for key in ids
+        if richtext.utf16_length(faq_texts.build_section_text(key)) > 4000
+    ]
+    check(
+        "инструкция: разделы в лимите Telegram",
+        not long_sections,
+        ", ".join(long_sections),
+    )
+    check("инструкция: главный экран не пуст", bool(faq_texts.build_main_text()))
+    check(
+        "инструкция: неизвестный раздел пустой",
+        faq_texts.build_section_text("нет-такого") == "",
+    )
+
+    buttons = [
+        button for row in inline.faq_main_keyboard().inline_keyboard for button in row
+    ]
+    callbacks = {button.callback_data for button in buttons}
+    missing_buttons = [
+        key for key in ids if f"{inline.CB_FAQ}section:{key}" not in callbacks
+    ]
+    check(
+        "инструкция: все разделы в кнопках",
+        not missing_buttons,
+        ", ".join(missing_buttons),
+    )
+    check(
+        "инструкция: кнопки подписаны",
+        all(button.text and button.text.strip() for button in buttons),
+    )
+    check(
+        "инструкция: подписи в лимите",
+        all(
+            inline.utf16_length(button.text) <= inline.MAX_BUTTON_LENGTH
+            for button in buttons
+        ),
+    )
+
+    active_buttons = [
+        button
+        for row in inline.faq_section_keyboard(ids[0]).inline_keyboard
+        for button in row
+    ]
+    marked = [
+        button
+        for button in active_buttons
+        if button.text.startswith(inline.FAQ_ACTIVE_MARK)
+    ]
+    check("инструкция: активный раздел помечен", len(marked) == 1, str(len(marked)))
+    check(
+        "инструкция: экран раздела не теряет кнопки",
+        len(active_buttons) == len(buttons),
+        f"{len(active_buttons)} против {len(buttons)}",
+    )
+    admin_mentions = [
+        key
+        for key, text in faq_texts.FAQ_TEXTS.items()
+        if "/adm" in text.lower() or "админ-панел" in text.lower()
+    ]
+    check("инструкция: без админ-панели", not admin_mentions, ", ".join(admin_mentions))
+
 
 def check_settings_roundtrip() -> None:
     """Проверить запись настроек: ключи не теряются, старые имена читаются."""
@@ -758,6 +958,8 @@ def main() -> int:
         check_screens()
         check_call_logic()
         check_privacy()
+        check_nicknames()
+        check_instruction()
         check_settings_roundtrip()
         check_imports()
 

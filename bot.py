@@ -42,6 +42,7 @@ from handlers import (
     games,
     mafia,
     moderation,
+    nickname,
     quiet_hours,
     roleplay,
     rp_custom,
@@ -62,7 +63,7 @@ logger = logging.getLogger(__name__)
 
 BOT_COMMANDS: Final[tuple[BotCommand, ...]] = (
     BotCommand(command="start", description="Открыть меню и профиль"),
-    BotCommand(command="help", description="Что я умею"),
+    BotCommand(command="help", description="Инструкция по всем командам"),
 )
 
 
@@ -212,6 +213,9 @@ def build_dispatcher(db: Database) -> Dispatcher:
     dispatcher.include_router(quiet_hours.router)
     dispatcher.include_router(diagnostics.router)
     dispatcher.include_router(self_info.router)
+    # «+ник» — после ожиданий ввода (FSM), чтобы ник не перехватывал
+    # текст правил, приветствия или своих РП-команд.
+    dispatcher.include_router(nickname.router)
     dispatcher.include_router(moderation.router)
     dispatcher.include_router(faq.router)
     # start ловит вообще любое сообщение в личке (private_fallback), поэтому

@@ -45,7 +45,7 @@ from database import queries
 from database.db import Database
 from database.models import ChatInfo
 from keyboards import inline
-from services import permissions, profile as profile_service, richtext, time_parser
+from services import permissions, personas, profile as profile_service, richtext, time_parser
 from utils import command_filter, error_handler, html_utils, telegram
 
 logger = logging.getLogger(__name__)
@@ -423,7 +423,12 @@ async def _preview(
         fallback_title=chat.display_title,
     )
     markup: Optional[InlineKeyboardMarkup] = None
-    values = richtext.placeholder_values(user, chat_title=title, member_count=count)
+    values = richtext.placeholder_values(
+        user,
+        chat_title=title,
+        member_count=count,
+        name=await personas.member_display_name(db, user),
+    )
     content_value = richtext.apply_placeholders(content_value, values, user=user)
     if kind == "greeting":
         markup = inline.saved_buttons_keyboard(settings.get(GREETING_BUTTONS_KEY))
@@ -777,6 +782,7 @@ async def send_rules_message(
     settings: dict[str, Any],
     *,
     member: Any = None,
+    member_name: str = "",
     chat_title: str = "",
     member_count_value: Optional[int] = None,
     quoted: bool = False,
@@ -787,6 +793,7 @@ async def send_rules_message(
     :param chat_id: идентификатор чата.
     :param settings: настройки чата.
     :param member: тот, чьими данными подставляются спец-команды.
+    :param member_name: готовое имя участника (ник из профиля) для ``{name}``.
     :param chat_title: название чата для ``{chat}``.
     :param member_count_value: число участников для ``{count}``.
     :param quoted: обернуть текст в сворачиваемую цитату (при входе).
@@ -799,6 +806,7 @@ async def send_rules_message(
             member,
             chat_title=chat_title,
             member_count=member_count_value,
+            name=member_name or None,
         )
         content_value = richtext.apply_placeholders(content_value, values, user=member)
     if quoted:
@@ -838,6 +846,7 @@ async def send_rules_on_join(
         chat_id,
         settings,
         member=member,
+        member_name=await personas.member_display_name(db, member),
         chat_title=title,
         member_count_value=count,
         quoted=True,
@@ -884,7 +893,12 @@ async def send_custom_greeting(
             )
         return False
     title, count = await chat_placeholders(bot, db, chat_id)
-    values = richtext.placeholder_values(member, chat_title=title, member_count=count)
+    values = richtext.placeholder_values(
+        member,
+        chat_title=title,
+        member_count=count,
+        name=await personas.member_display_name(db, member),
+    )
     personal = richtext.apply_placeholders(
         content(settings, "greeting"), values, user=member
     )
@@ -952,11 +966,23 @@ async def handle_rules_command(message: Message, db: Database, bot: Bot) -> None
             chat_id,
             fallback_title=message.chat.title or "",
         )
+        actor = actors.resolve_actor(message)
+        member: Any = message.from_user
+        member_name = await personas.member_display_name(
+            db, message.from_user, fallback="Участник"
+        )
+        if actor is not None and not actor.is_anonymous:
+            # Работает и для персоны канала: подставим её ник/название.
+            persona = await personas.persona_for(db, chat_id, actor)
+            if persona is not None:
+                member = persona
+                member_name = persona.name
         if not await send_rules_message(
             bot,
             chat_id,
             settings,
-            member=message.from_user,
+            member=member,
+            member_name=member_name,
             chat_title=title,
             member_count_value=count,
         ):
@@ -971,14 +997,18 @@ async def handle_greeting_command(message: Message, db: Database, bot: Bot) -> N
     """Показать предпросмотр приветствия администратору в личке.
 
     В чат ничего не отправляется: приветствие должно появляться только при
-    входе новичка, а не по запросу.
+    входе новичка, а не по запросу. От лица канала или анонимно предпросмотр
+    показать нельзя (он приходит в личные сообщения) — бот честно об этом
+    отвечает вместо молчания.
     """
     try:
-        user = message.from_user
-        if user is None:
+        actor = actors.resolve_actor(message)
+        if actor is None:
             return
         chat_id = message.chat.id
-        if not await permissions.is_admin_or_anon(bot, chat_id, user.id, message):
+        if not await permissions.is_admin_or_anon(
+            bot, chat_id, actor.actor_id, message
+        ):
             await message.reply(config.NOT_ADMIN_MESSAGE)
             return
 
@@ -987,13 +1017,25 @@ async def handle_greeting_command(message: Message, db: Database, bot: Bot) -> N
             await message.reply(profile_service.build_greeting_disabled_text())
             return
 
+        user = message.from_user
+        if user is None:
+            await message.reply(
+                profile_service.build_greeting_preview_private_only_text()
+            )
+            return
+
         title, count = await chat_placeholders(
             bot,
             db,
             chat_id,
             fallback_title=message.chat.title or "",
         )
-        values = richtext.placeholder_values(user, chat_title=title, member_count=count)
+        values = richtext.placeholder_values(
+            user,
+            chat_title=title,
+            member_count=count,
+            name=await personas.member_display_name(db, user),
+        )
         personal = richtext.apply_placeholders(
             content(settings, "greeting"), values, user=user
         )

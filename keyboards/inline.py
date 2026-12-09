@@ -6,8 +6,8 @@
       ``antiraid:`` (меню антирейда), ``shield:`` (снятие защиты из меню),
       ``nsfw:`` (экран настройки 18+ команд), ``call:``,
       ``rules:`` (правила чата), ``greeting:`` (приветствие и муты
-      помеченным), ``pset:`` (настройки профиля) и ``faq:`` (гайд по
-      возможностям);
+      помеченным), ``pset:`` (настройки профиля) и ``faq:`` (инструкция по
+      разделам с кнопками);
     * раскладка собирается через :class:`InlineKeyboardBuilder` и
       :meth:`InlineKeyboardBuilder.adjust`: важные кнопки занимают всю ширину
       ряда, второстепенные могут стоять парами;
@@ -185,6 +185,8 @@ def button_style(button: InlineKeyboardButton) -> Optional[str]:
 
         if callback_data == f"{CB_FAQ}main":
             return config.BUTTON_STYLE_PRIMARY
+        if callback_data.startswith(CB_FAQ):
+            return config.BUTTON_STYLE_PRIMARY
     except Exception:
         logger.debug(
             "Не подобрала цвет кнопки %r", getattr(button, "text", ""), exc_info=True
@@ -241,7 +243,7 @@ def main_menu_keyboard(guarded_chats: Sequence[ChatInfo] = ()) -> InlineKeyboard
     builder.button(text="💬 Мои чаты", callback_data=f"{CB_CHATS}list")
     builder.button(text="⚡ Возможности", callback_data=f"{CB_PROFILE}capabilities")
     builder.button(
-        text="❓  F A Q  ❓",
+        text="📖  И Н С Т Р У К Ц И Я  📖",
         callback_data=f"{CB_FAQ}main",
     )
     builder.button(
@@ -260,36 +262,78 @@ def back_to_menu_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def faq_main_keyboard() -> InlineKeyboardMarkup:
-    """Главный экран FAQ: разделы парами и возврат в главное меню.
+FAQ_ACTIVE_MARK: Final[str] = "✅"
 
-    Набор и порядок кнопок берётся из :data:`utils.faq_texts.FAQ_SECTIONS`,
-    поэтому новый раздел достаточно описать в текстах.
+FAQ_SECTIONS_PER_ROW: Final[int] = 2
+
+
+def _faq_button_title(section_id: str, title: str, active_id: Optional[str]) -> str:
+    """Подпись кнопки раздела: активный раздел помечается галочкой.
+
+    :param section_id: идентификатор раздела.
+    :param title: подпись из :data:`utils.faq_texts.FAQ_SECTIONS`.
+    :param active_id: открытый сейчас раздел (``None`` — главный экран).
+    """
+    if active_id and section_id == active_id:
+        return f"{FAQ_ACTIVE_MARK} {title}"
+    return title
+
+
+def _faq_sections_adjust() -> list[int]:
+    """Раскладка кнопок разделов: пары и возврат в меню wide-кнопкой."""
+    total = len(faq_texts.FAQ_SECTIONS)
+    rows = [FAQ_SECTIONS_PER_ROW] * (total // FAQ_SECTIONS_PER_ROW)
+    if total % FAQ_SECTIONS_PER_ROW:
+        rows.append(1)
+    rows.append(1)
+    return rows
+
+
+def faq_sections_keyboard(active_id: Optional[str] = None) -> InlineKeyboardMarkup:
+    """Клавиатура инструкции: все разделы всегда на месте.
+
+    Именно она показывается и на главном экране, и внутри раздела: нажатие
+    на раздел редактирует сообщение, а остальные разделы остаются видны.
+    Открытый раздел помечается ``✅`` и подсвечивается цветом.
+
+    :param active_id: идентификатор открытого раздела (``None`` — главный).
     """
     builder = InlineKeyboardBuilder()
     for section_id, title in faq_texts.FAQ_SECTIONS:
-        builder.button(text=title, callback_data=f"{CB_FAQ}section:{section_id}")
+        builder.button(
+            text=_label(_faq_button_title(section_id, title, active_id)),
+            callback_data=f"{CB_FAQ}section:{section_id}",
+        )
     builder.button(text="🔙 Назад в меню", callback_data=f"{CB_BACK}{BACK_MAIN}")
-
-    rows = [2] * (len(faq_texts.FAQ_SECTIONS) // 2)
-    if len(faq_texts.FAQ_SECTIONS) % 2:
-        rows.append(1)
-    rows.append(1)
-    builder.adjust(*rows)
+    builder.adjust(*_faq_sections_adjust())
     return builder.as_markup()
 
 
-def faq_section_keyboard() -> InlineKeyboardMarkup:
-    """Экран раздела FAQ: одна широкая кнопка «К разделам FAQ»."""
-    builder = InlineKeyboardBuilder()
-    builder.button(text="🔙 К разделам FAQ", callback_data=f"{CB_FAQ}main")
-    builder.adjust(1)
-    return builder.as_markup()
+def faq_main_keyboard() -> InlineKeyboardMarkup:
+    """Главный экран инструкции: разделы и возврат в главное меню."""
+    return faq_sections_keyboard()
+
+
+def faq_section_keyboard(active_id: Optional[str] = None) -> InlineKeyboardMarkup:
+    """Экран раздела: все разделы остаются на месте, открытый помечен.
+
+    :param active_id: идентификатор открытого раздела.
+    """
+    return faq_sections_keyboard(active_id)
 
 
 def profile_keyboard() -> InlineKeyboardMarkup:
     """Карточка профиля: одна широкая кнопка возврата в главное меню."""
     return back_to_menu_keyboard()
+
+
+def capabilities_keyboard() -> InlineKeyboardMarkup:
+    """Краткая памятка «Возможности»: вход в полную инструкцию и возврат."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📖 Полная инструкция", callback_data=f"{CB_FAQ}main")
+    builder.button(text="🔙 Назад в меню", callback_data=f"{CB_BACK}{BACK_MENU}")
+    builder.adjust(1)
+    return builder.as_markup()
 
 
 def profile_settings_keyboard(settings: dict[str, object]) -> InlineKeyboardMarkup:
