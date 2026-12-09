@@ -231,9 +231,7 @@ class MessageCounterMiddleware(BaseMiddleware):
         author = message.from_user
         if author is None or author.is_bot:
             return
-        text = message.text or message.caption or ""
-        if command_filter.is_command_message(text):
-            return
+        # Команды тоже считаются: иначе флуд с точкой в начале обходил антиспам.
 
         settings = await queries.get_chat_settings(self._db, chat.id)
         if not antiraid_service.antispam_enabled(settings):

@@ -474,16 +474,15 @@ async def check_mod_permission(
             resolved = None
 
     name = str(command_name or "").strip().lower()
-    if name and name in disabled_mod_commands(resolved):
-        return False, config.DISABLED_COMMAND_MESSAGE
-
     if actor_is_admin is not None:
         allowed = bool(actor_is_admin)
     else:
         allowed = await is_admin_or_anon(bot, chat_id, user_id, message)
     if not allowed:
         return False, ""
-
+    # Только после проверки прав: обычным участникам бот не отвечает.
+    if name and name in disabled_mod_commands(resolved):
+        return False, config.DISABLED_COMMAND_MESSAGE
     return True, ""
 
 

@@ -191,6 +191,8 @@ PUNISHMENT_TITLES: Final[dict[str, str]] = {
 
 MAX_WARNS: Final[int] = 3
 
+COMMAND_COOLDOWN_SECONDS: Final[float] = 3.0
+
 AUTO_BAN_REASON: Final[str] = "3/3 предупреждений — автоматический бан 🔨"
 
 SPAM_BAN_REASON: Final[str] = "Спам/флуд: слишком много сообщений подряд 🚫"

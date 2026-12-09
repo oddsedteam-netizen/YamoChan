@@ -39,12 +39,14 @@ from handlers import (
     diagnostics,
     events,
     faq,
+    games,
     moderation,
     quiet_hours,
     roleplay,
     rp_custom,
     rules,
     self_info,
+    social,
     start,
 )
 from services import call as call_service
@@ -168,6 +170,18 @@ class AdminBanMiddleware(BaseMiddleware):
             }
 
 
+class ForeignCommandMiddleware(BaseMiddleware):
+    """Пропускает ``/команда@ДругойБот``: она адресована не нам."""
+
+    async def __call__(self, handler, event, data):
+        words = (getattr(event, "text", None) or "").split(maxsplit=1)
+        if words and words[0].startswith("/") and "@" in words[0]:
+            me = await data["bot"].me()
+            if words[0].split("@", 1)[1].lower() != (me.username or "").lower():
+                return None
+        return await handler(event, data)
+
+
 def build_dispatcher(db: Database) -> Dispatcher:
     """Собрать диспетчер: middleware, роутеры, обработчики ошибок.
 
@@ -180,11 +194,15 @@ def build_dispatcher(db: Database) -> Dispatcher:
     dispatcher.message.outer_middleware(AdminBanMiddleware(db))
     dispatcher.callback_query.outer_middleware(AdminBanMiddleware(db))
     dispatcher.message.outer_middleware(events.MessageCounterMiddleware(db))
+    dispatcher.message.outer_middleware(ForeignCommandMiddleware())
 
     dispatcher.include_router(complaints.router)
     dispatcher.include_router(admin_panel.router)
     dispatcher.include_router(antiraid.router)
     dispatcher.include_router(events.router)
+    # Раньше РП: свои команды чата не должны перекрывать встроенные.
+    dispatcher.include_router(social.router)
+    dispatcher.include_router(games.router)
     dispatcher.include_router(roleplay.router)
     dispatcher.include_router(rp_custom.router)
     dispatcher.include_router(call.router)

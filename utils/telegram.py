@@ -359,3 +359,12 @@ async def render_screen(
         await message.answer(fallback, reply_markup=markup)
     except TelegramAPIError as exc:
         logger.info("Запасная отправка экрана не удалась: %s", exc)
+
+
+def real_reply(message):
+    """Настоящий реплай. В темах форума Telegram подставляет служебное
+    сообщение о создании темы — это не ответ конкретному человеку."""
+    reply = getattr(message, "reply_to_message", None)
+    if reply is None or getattr(reply, "forum_topic_created", None) is not None:
+        return None
+    return reply

@@ -28,6 +28,23 @@ class DatabaseError(RuntimeError):
 
 
 SCHEMA_SQL: str = """
+CREATE TABLE IF NOT EXISTS wallets (
+    chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    coins INTEGER NOT NULL DEFAULT 0, farm_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS couples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,
+    user1 INTEGER NOT NULL, user2 INTEGER NOT NULL,
+    married INTEGER NOT NULL DEFAULT 0, since REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rep_votes (
+    chat_id INTEGER NOT NULL, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL,
+    delta INTEGER NOT NULL, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rep_votes ON rep_votes (from_id, created_at);
+CREATE TABLE IF NOT EXISTS user_about (user_id INTEGER PRIMARY KEY, about TEXT NOT NULL DEFAULT '');
+
 CREATE TABLE IF NOT EXISTS users (
     user_id             INTEGER PRIMARY KEY,
     username            TEXT,
@@ -356,6 +373,16 @@ class Database:
             await connection.commit()
 
         await self._run_with_retry("execute", action)
+
+    async def execute_rowcount(self, sql: str, params: Sequence[Any] = ()) -> int:
+        """Выполнить запрос и вернуть число изменённых строк."""
+
+        async def action(connection: aiosqlite.Connection) -> int:
+            cursor = await connection.execute(sql, params)
+            await connection.commit()
+            return int(cursor.rowcount)
+
+        return int(await self._run_with_retry("execute_rowcount", action))
 
     async def execute_many(self, sql: str, params: Iterable[Sequence[Any]] = ()) -> None:
         """Выполнить запрос пакетно (executemany)."""

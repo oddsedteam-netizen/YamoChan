@@ -46,11 +46,18 @@ async def ensure_user(
         INSERT INTO users (user_id, username, first_name, created_at)
         VALUES (?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
-            username = COALESCE(excluded.username, users.username),
+            username = CASE WHEN excluded.first_name IS NOT NULL THEN excluded.username
+                            ELSE COALESCE(excluded.username, users.username) END,
             first_name = COALESCE(excluded.first_name, users.first_name)
         """,
         (user_id, username, first_name, to_iso(utcnow())),
     )
+    if username:
+        # Юзернейм мог перейти другому человеку: иначе «.бан @имя» бьёт по старому.
+        await db.execute(
+            "UPDATE users SET username = NULL WHERE LOWER(username) = LOWER(?) AND user_id != ?",
+            (username, user_id),
+        )
     profile = await get_user(db, user_id)
     if profile is None:
         profile = UserProfile(user_id=user_id, username=username, first_name=first_name)

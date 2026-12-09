@@ -48,6 +48,13 @@ class RpCustomStates(StatesGroup):
     waiting_action = State()
 
 
+SOCIAL_COMMAND_NAMES = (
+    "профиль", "кто", "осебе", "топреп", "отношения", "брак", "расстаться", "развод", "браки",
+    "игры", "ферма", "баланс", "топ", "монетка", "кубик", "слоты", "казино", "дуэль", "опрос",
+    "пощечина", "шлепнуть", "отшлепать",
+)
+
+
 def reserved_names() -> set[str]:
     """Имена, которые нельзя занять своей РП-командой."""
     names: set[str] = set(config.MODERATION_COMMANDS)
@@ -66,7 +73,8 @@ def reserved_names() -> set[str]:
         }
     )
     names.update(roleplay_ui.RP_COMMANDS.keys())
-    return names
+    names = names
+    return set(names) | set(SOCIAL_COMMAND_NAMES)
 
 
 def sanitize_name(raw: Any) -> Optional[str]:

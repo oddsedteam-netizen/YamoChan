@@ -32,7 +32,7 @@ import config
 from database import queries
 from database.db import Database
 from services import antiraid as antiraid_service
-from services import permissions, profile as profile_service, punishment, time_parser
+from services import cooldown, permissions, profile as profile_service, punishment, time_parser
 from utils import command_filter, error_handler, html_utils, telegram
 
 logger = logging.getLogger(__name__)
@@ -106,6 +106,29 @@ def parse_command(text: Optional[str]) -> Optional[ParsedCommand]:
     return ParsedCommand(name=name, args=[part for part in tail.split() if part])
 
 
+def is_user_token(token: str) -> bool:
+    """@username или Telegram-ID (короткое число — это срок, а не ID)."""
+    return token.startswith("@") or (token.lstrip("-").isdigit() and len(token.lstrip("-")) >= 5)
+
+
+def is_deliberate(text: Optional[str]) -> bool:
+    """Точно ли это команда, а не обычная фраза.
+
+    С префиксом — всегда. Без префикса в первой строке допускаются только
+    цель и срок («бан», «мут 30м», «бан @user 1д»), иначе админское
+    «бан тут не поможет» реплаем банило человека. Причину без префикса
+    пишут со второй строки.
+    """
+    raw = (text or "").strip()
+    if not raw or raw[0] in command_filter.COMMAND_PREFIXES:
+        return True
+    args = raw.splitlines()[0].split()[1:]
+    if args and is_user_token(args[0]):
+        args = args[1:]
+    _, _, rest = time_parser.extract_duration(args)
+    return not rest
+
+
 class ModerationCommandFilter(BaseFilter):
     """Фильтр: сообщение является известной командой модерации.
 
@@ -125,6 +148,8 @@ class ModerationCommandFilter(BaseFilter):
             return False
         parsed = parse_command(message.text)
         if parsed is None or parsed.name not in config.MODERATION_COMMANDS:
+            return False
+        if not is_deliberate(message.text):
             return False
         return {"command": parsed}
 
@@ -204,8 +229,9 @@ async def resolve_target(
     :param bot: экземпляр бота (для запроса данных участника).
     :returns: ``(цель, оставшиеся_аргументы, текст_ошибки)``.
     """
-    reply = message.reply_to_message
-    if reply is not None:
+    reply = telegram.real_reply(message)
+    # Явно указанная цель главнее реплая.
+    if reply is not None and not (args and is_user_token(args[0])):
         reply_user = reply.from_user
         if reply_user is not None and not reply_user.is_bot:
             name = await _stored_name(db, reply_user.id, reply_user.full_name or str(reply_user.id))
@@ -330,6 +356,20 @@ async def _dispatch(
     if await permissions.is_protected_target(bot, db, chat_id, target.user_id):
         return config.PROTECTED_TARGET_MESSAGE
 
+    sender = message.sender_chat or message.from_user
+    wait = cooldown.acquire(
+        chat_id, sender.id if sender else 0, cooldown.PRIORITY.get(name, 1), target.user_id
+    )
+    if wait:
+        return f"⏳ Не так быстро~ Подожди {int(wait) + 1} сек."
+
+    if name in (config.COMMAND_BAN, config.COMMAND_MUTE):
+        seconds, explicit, rest = time_parser.extract_duration(remaining)
+        if explicit and seconds is None and not time_parser.is_permanent_word(remaining[0]):
+            return "Не поняла срок~ Пример: 30м, 2ч, 1д, навсегда."
+        if explicit and seconds == 0:
+            return "Срок должен быть больше нуля~"
+
     actor_id = permissions.extract_actor_id(rights)
     logger.info(
         "Команда «.%s» от %s против %s в чате %s",
@@ -339,56 +379,57 @@ async def _dispatch(
         chat_id,
     )
 
-    if name == config.COMMAND_BAN:
-        seconds, _, reason_tokens = time_parser.extract_duration(remaining)
-        result = await punishment.ban_user(
-            bot,
-            db,
-            chat_id,
-            target.user_id,
-            target.name,
-            seconds,
-            _reason(reason_tokens),
-            actor_id,
-        )
-    elif name == config.COMMAND_UNBAN:
-        result = await punishment.unban_user(bot, db, chat_id, target.user_id, target.name)
-    elif name == config.COMMAND_MUTE:
-        seconds, _, reason_tokens = time_parser.extract_duration(remaining)
-        result = await punishment.mute_user(
-            bot,
-            db,
-            chat_id,
-            target.user_id,
-            target.name,
-            seconds,
-            _reason(reason_tokens),
-            actor_id,
-        )
-    elif name == config.COMMAND_UNMUTE:
-        result = await punishment.unmute_user(bot, db, chat_id, target.user_id, target.name)
-    elif name == config.COMMAND_WARN:
-        result = await punishment.warn_user(
-            bot,
-            db,
-            chat_id,
-            target.user_id,
-            target.name,
-            _reason(remaining),
-            actor_id,
-        )
-    elif name == config.COMMAND_UNWARN:
-        result = await punishment.unwarn_user(db, chat_id, target.user_id, target.name)
-    else:
-        result = await punishment.kick_user(
-            bot,
-            db,
-            chat_id,
-            target.user_id,
-            target.name,
-            _reason(remaining),
-            actor_id,
-        )
+    async with punishment.target_lock(chat_id, target.user_id):
+        if name == config.COMMAND_BAN:
+            seconds, _, reason_tokens = time_parser.extract_duration(remaining)
+            result = await punishment.ban_user(
+                bot,
+                db,
+                chat_id,
+                target.user_id,
+                target.name,
+                seconds,
+                _reason(reason_tokens),
+                actor_id,
+            )
+        elif name == config.COMMAND_UNBAN:
+            result = await punishment.unban_user(bot, db, chat_id, target.user_id, target.name)
+        elif name == config.COMMAND_MUTE:
+            seconds, _, reason_tokens = time_parser.extract_duration(remaining)
+            result = await punishment.mute_user(
+                bot,
+                db,
+                chat_id,
+                target.user_id,
+                target.name,
+                seconds,
+                _reason(reason_tokens),
+                actor_id,
+            )
+        elif name == config.COMMAND_UNMUTE:
+            result = await punishment.unmute_user(bot, db, chat_id, target.user_id, target.name)
+        elif name == config.COMMAND_WARN:
+            result = await punishment.warn_user(
+                bot,
+                db,
+                chat_id,
+                target.user_id,
+                target.name,
+                _reason(remaining),
+                actor_id,
+            )
+        elif name == config.COMMAND_UNWARN:
+            result = await punishment.unwarn_user(db, chat_id, target.user_id, target.name)
+        else:
+            result = await punishment.kick_user(
+                bot,
+                db,
+                chat_id,
+                target.user_id,
+                target.name,
+                _reason(remaining),
+                actor_id,
+            )
     return result.message
 
 
@@ -457,6 +498,15 @@ async def handle_moderation_command(
                 "Мне не хватает прав администратора~ 🙏\n"
                 "Дай мне право ограничивать участников, и я всё сделаю!"
             )
+            return
+
+        if (
+            command.name != config.COMMAND_INFO
+            and not rights.is_anonymous
+            and actor_id not in config.SUPERADMIN_IDS
+            and not await permissions.can_restrict_members(bot, chat_id, actor_id)
+        ):
+            await message.reply("У тебя нет права «Блокировка участников» в этом чате~ 🌸")
             return
 
         reply_text = await _dispatch(bot, db, message, command, rights)

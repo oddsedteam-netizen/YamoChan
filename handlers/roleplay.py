@@ -37,7 +37,7 @@ from database import queries
 from database.db import Database
 from database.models import ChatInfo, UserProfile
 from keyboards import inline
-from services import permissions, profile as profile_service, rp_commands
+from services import cooldown, permissions, profile as profile_service, rp_commands
 from utils import command_filter, error_handler, html_utils, telegram
 from utils.dedup import EventDedup
 
@@ -92,8 +92,6 @@ NORMAL_RP_COMMANDS: dict[str, tuple[str, str]] = {
     "плюнуть": ("💦", "плюнул(а) в"),
     "дать5": ("🖐", "дал(а) пять"),
     "бросить": ("🗑", "бросил(а)"),
-    "женить": ("💒", "женился/вышла замуж за"),
-    "развестись": ("💔", "развёлся/развелась с"),
     "усыновить": ("👶", "усыновил(а)"),
     "наказать": ("⚡", "наказал(а)"),
     "простить": ("💝", "простил(а)"),
@@ -151,13 +149,16 @@ NORMAL_RP_COMMANDS: dict[str, tuple[str, str]] = {
     "удочерить": ("👧", "удочерил(а)"),
     "прочитать": ("📚", "прочитал(а) стих для"),
     "потанцевать": ("💃", "потанцевал(а) с"),
+    "женить": ("💒", "женился/вышла замуж за"),
+    "развестись": ("💔", "развёлся/развелась с"),
+    "пощёчина": ("🖐", "дал(а) пощёчину"),
+    "поняшиться": ("🥰", "поняшился(ась) с"),
 }
 
 NSFW_RP_COMMANDS: dict[str, tuple[str, str]] = {
     "трахнуть": ("🔞", "трахнул(а)"),
     "отсосать": ("🔞", "отсосал(а) у"),
     "вылизать": ("🔞", "вылизал(а)"),
-    "изнасиловать": ("🔞", "изнасиловал(а)"),
     "кончить": ("🔞", "кончил(а) на"),
     "раздеть": ("🔞", "раздел(а)"),
     "связатьбдсм": ("🔞", "связал(а) в БДСМ"),
@@ -174,12 +175,20 @@ NSFW_RP_COMMANDS: dict[str, tuple[str, str]] = {
     "минет": ("🔞", "сделал(а) минет"),
     "куни": ("🔞", "сделал(а) куни"),
     "сквирт": ("🔞", "довёл(а) до сквирта"),
+    "отпиздить": ("🤬", "отпиздил(а)"),
 }
 
 RP_COMMANDS: Final[dict[str, tuple[str, str]]] = {
     **NORMAL_RP_COMMANDS,
     **NSFW_RP_COMMANDS,
 }
+
+RP_ALIASES: Final[dict[str, str]] = {
+    "пощечина": "пощёчина",
+    "шлепнуть": "шлёпнуть",
+    "отшлепать": "отшлёпать",
+}
+ANON_ADMIN_NAME: Final[str] = "Анонимный админ"
 
 NO_TARGET_TEXT: Final[str] = "А кого?~ 🤔"
 UNKNOWN_TARGET_TEXT: Final[str] = "Не могу найти этого пользователя~ 🤔"
@@ -225,8 +234,11 @@ def has_target(message: Message, tail: str) -> bool:
     Без префикса РП-команда срабатывает только когда цель видно сразу —
     иначе обычное слово вроде «кофе» превращалось бы в действие бота.
     """
-    if message.reply_to_message is not None:
-        return True
+    if telegram.real_reply(message) is not None:
+        # «чай будешь?» реплаем — разговор. Комментарий пишут со второй строки.
+        first_line = (getattr(message, "text", None) or "").strip().splitlines()[:1]
+        if not first_line or len(first_line[0].split()) == 1:
+            return True
     token, _ = split_target_token(tail)
     return is_target_token(token)
 
@@ -256,6 +268,7 @@ def parse_roleplay(
     if command is None:
         return None
     name, tail = command
+    name = RP_ALIASES.get(name, name)
     if name not in RP_COMMANDS:
         return None
     return ParsedRoleplay(
@@ -481,7 +494,7 @@ def neutral_action(action: str) -> str:
     :param action: строка действия из таблицы РП-команд.
     """
     text = str(action or "")
-    for suffix in ("(ась)", "(лась)", "(а)"):
+    for suffix in ("(ась)", "(лась)", "(ла)", "(а)"):
         text = text.replace(suffix, "")
     return " ".join(text.split())
 
@@ -509,8 +522,17 @@ async def resolve_target(
         ``(None, "", текст_ошибки)``.
     """
     token, rest = split_target_token(command.tail)
-    reply = message.reply_to_message
-    if reply is not None:
+    reply = telegram.real_reply(message)
+    if reply is not None and not token.startswith("@"):
+        # Анонимы и каналы: берём только то, что и так видно в чате
+        # (подпись или название). ID 0 — без ссылки и без записи в базу.
+        sender_chat = getattr(reply, "sender_chat", None)
+        if sender_chat is not None:
+            if sender_chat.id == message.chat.id:
+                name = getattr(reply, "author_signature", None) or ANON_ADMIN_NAME
+            else:
+                name = sender_chat.title or "канал"
+            return (0, name), command.tail, None
         reply_user = reply.from_user
         if reply_user is None or reply_user.is_bot:
             return None, "", UNKNOWN_TARGET_TEXT
@@ -567,7 +589,11 @@ def build_action_text(
     :param comment: комментарий автора (текст после цели) — экранируется.
     """
     sender_link = actor_label or profile_service.user_mention(sender_name, sender_id)
-    target_link = profile_service.user_mention(target_name, target_id)
+    target_link = (
+        profile_service.user_mention(target_name, target_id)
+        if target_id
+        else f"<b>{html_utils.h(target_name)}</b>"
+    )
     base = f"{emoji} {sender_link} {action} {target_link}~"
     text = normalize_comment(comment)
     if not text:
@@ -596,9 +622,15 @@ async def handle_roleplay(
     try:
         chat_id = message.chat.id
         sender = message.from_user
+        if getattr(message, "is_automatic_forward", None) is True:
+            return  # пост привязанного канала — не команда
         anonymous = await permissions.is_anonymous_admin_sender(bot, chat_id, message)
+        channel = None
+        sender_chat = getattr(message, "sender_chat", None)
+        if not anonymous and sender_chat is not None and sender_chat.id != chat_id:
+            channel = sender_chat
         if sender is None or sender.is_bot:
-            if not anonymous:
+            if not anonymous and channel is None:
                 return
 
         settings = await queries.get_chat_settings(db, chat_id)
@@ -616,12 +648,18 @@ async def handle_roleplay(
             await message.reply(error or UNKNOWN_TARGET_TEXT)
             return
 
+        author = sender_chat or sender
+        if cooldown.acquire(chat_id, author.id if author else 0):
+            return
+
         sender_id = 0
         sender_name = ""
         actor_label: Optional[str] = None
         if anonymous:
             # Анонимный админ поста: имени нет по определению — только «Админ».
             actor_label = config.RP_ADMIN_LABEL
+        elif channel is not None:
+            actor_label = f"<b>{html_utils.h(channel.title or 'канал')}</b>"
         elif sender is not None:
             sender_id = int(sender.id)
             await queries.ensure_user(db, sender.id, sender.username, sender.first_name)

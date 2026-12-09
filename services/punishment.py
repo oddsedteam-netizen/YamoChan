@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -20,7 +21,7 @@ from aiogram.types import ChatPermissions
 import config
 from database import queries
 from database.db import Database
-from database.models import Punishment, escape_text, utcnow
+from database.models import Punishment, escape_text, to_iso, utcnow
 from services import time_parser
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,40 @@ class PunishmentResult:
     details: dict[str, object] = field(default_factory=dict)
 
 
+_target_locks: dict[tuple[int, int], asyncio.Lock] = {}
+
+
+def target_lock(chat_id: int, user_id: int) -> asyncio.Lock:
+    """Замок на участника: параллельные мут и бан не должны перемешиваться."""
+    return _target_locks.setdefault((chat_id, user_id), asyncio.Lock())
+
+
+async def is_banned(bot: Bot, db: Database, chat_id: int, user_id: int) -> bool:
+    """Забанен ли участник. Telegram главнее базы: бан могли снять руками."""
+    if user_id < 0:
+        return await queries.get_active_punishment(db, chat_id, user_id, config.TYPE_BAN) is not None
+    try:
+        member = await bot.get_chat_member(chat_id=chat_id, user_id=user_id)
+        return getattr(member, "status", None) == "kicked"
+    except Exception as exc:
+        logger.info("Статус %s в %s не получен: %s", user_id, chat_id, exc)
+    return await queries.get_active_punishment(db, chat_id, user_id, config.TYPE_BAN) is not None
+
+
+def _refuse_banned(target_name: str) -> PunishmentResult:
+    return PunishmentResult(
+        success=False,
+        message=(
+            f"🔨 <b>{escape_text(target_name)}</b> уже в бане — бан главнее~\n"
+            "Сначала <code>.разбан</code>."
+        ),
+    )
+
+
+def _refuse_channel() -> PunishmentResult:
+    return PunishmentResult(success=False, message="Канал можно только забанить или разбанить~ 🌸")
+
+
 def format_target_name(full_name: Optional[str], user_id: int) -> str:
     """Собрать отображаемое имя цели для текста ответа (без Telegram-ID)."""
     return full_name or "Участник"
@@ -96,11 +131,17 @@ async def _apply_ban(
 ) -> None:
     """Вызвать ``banChatMember`` с указанием срока (0 — бессрочно)."""
     until_date = int(until.timestamp()) if until is not None else 0
+    if user_id < 0:  # пишущий от имени канала
+        await bot.ban_chat_sender_chat(chat_id=chat_id, sender_chat_id=user_id)
+        return
     await bot.ban_chat_member(chat_id=chat_id, user_id=user_id, until_date=until_date)
 
 
 async def _apply_unban(bot: Bot, chat_id: int, user_id: int) -> None:
     """Вызвать ``unbanChatMember``."""
+    if user_id < 0:
+        await bot.unban_chat_sender_chat(chat_id=chat_id, sender_chat_id=user_id)
+        return
     await bot.unban_chat_member(chat_id=chat_id, user_id=user_id, only_if_banned=True)
 
 
@@ -155,7 +196,7 @@ async def ban_user(
     :param target_name: имя цели для текста ответа.
     :returns: :class:`PunishmentResult` с текстом сообщения в чат.
     """
-    normalized = time_parser.normalize_duration(seconds)
+    normalized = None if user_id < 0 else time_parser.normalize_duration(seconds)
     until = utcnow() + timedelta(seconds=normalized) if normalized else None
     duration_label = time_parser.format_duration(normalized)
     try:
@@ -173,6 +214,7 @@ async def ban_user(
             message="Ой, что-то пошло не так~ 💔 Попробуй ещё раз.",
         )
 
+    await queries.deactivate_punishments(db, chat_id, user_id, config.TYPE_BAN)
     punishment = await queries.add_punishment(
         db,
         chat_id,
@@ -205,6 +247,7 @@ async def unban_user(
     target_name: str,
 ) -> PunishmentResult:
     """Снять бан с пользователя и обновить базу данных."""
+    was_banned = await is_banned(bot, db, chat_id, user_id)
     try:
         await _apply_unban(bot, chat_id, user_id)
     except TelegramAPIError as exc:
@@ -223,7 +266,8 @@ async def unban_user(
     await queries.deactivate_punishments(db, chat_id, user_id, config.TYPE_BAN)
     await queries.set_user_banned(db, chat_id, user_id, False)
     await queries.remove_ban_mark(db, user_id, chat_id)
-    await queries.add_reputation(db, user_id, config.REPUTATION_UNBAN)
+    if was_banned:
+        await queries.add_reputation(db, user_id, config.REPUTATION_UNBAN)
 
     message = (
         f"💖 Пользователь <b>{escape_text(target_name)}</b> разбанен~ Добро пожаловать обратно!"
@@ -242,6 +286,11 @@ async def mute_user(
     issued_by: Optional[int],
 ) -> PunishmentResult:
     """Замутить пользователя и записать наказание в базу."""
+    if user_id < 0:
+        return _refuse_channel()
+    # restrictChatMember по забаненному фактически снимает бан.
+    if await is_banned(bot, db, chat_id, user_id):
+        return _refuse_banned(target_name)
     normalized = time_parser.normalize_duration(seconds)
     until = utcnow() + timedelta(seconds=normalized) if normalized else None
     duration_label = time_parser.format_duration(normalized)
@@ -260,6 +309,7 @@ async def mute_user(
             message="Ой, что-то пошло не так~ 💔 Попробуй ещё раз.",
         )
 
+    await queries.deactivate_punishments(db, chat_id, user_id, config.TYPE_MUTE)
     punishment = await queries.add_punishment(
         db,
         chat_id,
@@ -295,6 +345,11 @@ async def unmute_user(
     :param silent: если ``True``, репутация не начисляется (используется
         при автоматическом истечении срока).
     """
+    if user_id < 0:
+        return _refuse_channel()
+    if await is_banned(bot, db, chat_id, user_id):
+        return _refuse_banned(target_name)
+    was_muted = await queries.get_active_punishment(db, chat_id, user_id, config.TYPE_MUTE) is not None
     try:
         await unrestrict_member(bot, chat_id, user_id)
     except TelegramAPIError as exc:
@@ -312,7 +367,7 @@ async def unmute_user(
 
     await queries.deactivate_punishments(db, chat_id, user_id, config.TYPE_MUTE)
     await queries.set_user_muted(db, chat_id, user_id, False)
-    if not silent:
+    if was_muted and not silent:
         await queries.add_reputation(db, user_id, config.REPUTATION_UNMUTE)
 
     message = f"🎉 Пользователь <b>{escape_text(target_name)}</b> снова может говорить~"
@@ -329,6 +384,10 @@ async def warn_user(
     issued_by: Optional[int],
 ) -> PunishmentResult:
     """Выдать предупреждение, а на третьем — автоматически забанить."""
+    if user_id < 0:
+        return _refuse_channel()
+    if await is_banned(bot, db, chat_id, user_id):
+        return _refuse_banned(target_name)
     warns_count = await queries.add_warn(db, chat_id, user_id, reason, issued_by)
     await queries.add_reputation(db, user_id, config.REPUTATION_WARN)
 
@@ -410,6 +469,10 @@ async def kick_user(
     issued_by: Optional[int],
 ) -> PunishmentResult:
     """Кикнуть пользователя: бан и немедленный разбан."""
+    if user_id < 0:
+        return _refuse_channel()
+    if await is_banned(bot, db, chat_id, user_id):
+        return _refuse_banned(target_name)
     try:
         await _apply_ban(bot, chat_id, user_id, None)
         await _apply_unban(bot, chat_id, user_id)
@@ -462,27 +525,32 @@ async def release_expired(
     :returns: список типов снятых наказаний (``ban``/``mute``).
     """
     released: list[str] = []
-    kinds = {punishment.type for punishment in punishments}
-    if config.TYPE_BAN in kinds:
-        try:
-            await _apply_unban(bot, chat_id, user_id)
-            released.append(config.TYPE_BAN)
-        except TelegramAPIError as exc:
-            logger.error("Не удалось автоматически разбанить %s: %s", user_id, exc)
-        except Exception:
-            logger.error("Ошибка автоматического разбана %s", user_id, exc_info=True)
-    if config.TYPE_MUTE in kinds:
-        try:
-            await unrestrict_member(bot, chat_id, user_id)
-            released.append(config.TYPE_MUTE)
-        except TelegramAPIError as exc:
-            logger.error("Не удалось автоматически снять мут с %s: %s", user_id, exc)
-        except Exception:
-            logger.error("Ошибка автоматического снятия мута %s", user_id, exc_info=True)
-
-    for kind in (config.TYPE_BAN, config.TYPE_MUTE):
-        if kind in kinds:
-            await queries.deactivate_punishments(db, chat_id, user_id, kind)
+    async with target_lock(chat_id, user_id):
+        # Пока ждали замок, наказание могли заменить новым.
+        for kind in (config.TYPE_BAN, config.TYPE_MUTE):
+            expired_ids = [p.id for p in punishments if p.type == kind]
+            if not expired_ids:
+                continue
+            still_active = await db.fetch_value(
+                "SELECT COUNT(*) FROM punishments WHERE chat_id = ? AND user_id = ? "
+                "AND type = ? AND is_active = 1 AND (expires_at IS NULL OR expires_at > ?)",
+                (chat_id, user_id, kind, to_iso(utcnow())),
+                default=0,
+            )
+            if not still_active:
+                try:
+                    if kind == config.TYPE_BAN:
+                        await _apply_unban(bot, chat_id, user_id)
+                        released.append(kind)
+                    elif not await is_banned(bot, db, chat_id, user_id):
+                        await unrestrict_member(bot, chat_id, user_id)
+                        released.append(kind)
+                except TelegramAPIError as exc:
+                    logger.error("Не удалось автоматически снять %s с %s: %s", kind, user_id, exc)
+                except Exception:
+                    logger.error("Ошибка автоснятия %s с %s", kind, user_id, exc_info=True)
+            for punishment_id in expired_ids:
+                await db.execute("UPDATE punishments SET is_active = 0 WHERE id = ?", (punishment_id,))
 
     # Флаги выставляем по фактическому состоянию, а не «сбрасываем всё».
     active_ban = await queries.get_active_punishment(

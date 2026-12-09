@@ -430,6 +430,9 @@ async def lift_protection(
             chat_user = await queries.get_chat_user(db, chat_id, user_id)
             if chat_user is not None and chat_user.is_banned:
                 continue
+            # Мут, выданный админом, снятие защиты не отменяет.
+            if await queries.get_active_punishment(db, chat_id, user_id, config.TYPE_MUTE):
+                continue
             await unmute_member(bot, db, chat_id, user_id)
 
     await queries.clear_raid_suspects(db, chat_id)
