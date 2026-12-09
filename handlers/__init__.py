@@ -21,6 +21,8 @@
     * :mod:`yamochan.handlers.self_info` — команда ``.яинфо``: карточка
       профиля того, кто её вызвал;
     * :mod:`yamochan.handlers.faq` — гайд FAQ по разделам бота;
+    * :mod:`yamochan.handlers.mafia` — игра «Мафия»: лобби, роли в личке,
+      ночные действия и дневное голосование;
     * :mod:`yamochan.handlers.callbacks` — все инлайн-кнопки.
 """
 
@@ -35,6 +37,8 @@ __all__ = [
     "diagnostics",
     "events",
     "faq",
+    "games",
+    "mafia",
     "moderation",
     "quiet_hours",
     "roleplay",

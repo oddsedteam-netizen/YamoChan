@@ -20,8 +20,9 @@ from aiogram.types import Message
 import config
 from database import queries
 from database.db import Database
-from services import permissions, profile as profile_service
-from utils import command_filter, error_handler
+from services import achievements, levels, permissions, social
+from services import profile as profile_service
+from utils import command_filter, error_handler, html_utils
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,11 @@ async def cmd_self_info(message: Message, db: Database, bot: Bot) -> None:
         await queries.ensure_user(db, sender.id, sender.username, sender.first_name)
         await queries.ensure_chat_user(db, chat_id, sender.id)
 
+        try:
+            await achievements.sync(db, sender.id)
+        except Exception as exc:
+            error_handler.log_exception("проверке достижений в «.яинфо»", exc)
+
         profile = await queries.get_user(db, sender.id)
         chat_user = await queries.get_chat_user(db, chat_id, sender.id)
         stats = await queries.get_user_global_stats(db, sender.id)
@@ -79,6 +85,10 @@ async def cmd_self_info(message: Message, db: Database, bot: Bot) -> None:
         is_admin = await permissions.is_hidden_actor(
             bot, db, chat_id, sender.id, message
         )
+        settings = await social.get_profile_settings(db, sender.id)
+        unlocked = await achievements.unlocked_codes(db, sender.id)
+        games = await social.get_game_stats(db, sender.id)
+        favorite = str(settings.get("favorite_rp") or "").strip()
 
         await message.reply(
             profile_service.build_self_info_text(
@@ -89,6 +99,14 @@ async def cmd_self_info(message: Message, db: Database, bot: Bot) -> None:
                 sender.full_name or sender.first_name or "Участник",
                 sender.username,
                 is_admin=is_admin,
+                level_line=levels.level_line(profile.total_messages if profile else 0),
+                achievements_line=achievements.unlocked_line(unlocked),
+                status_line=profile_service.build_status_line(settings) or None,
+                favorite_line=(
+                    f"💞 Любимая РП: <code>.{html_utils.h(favorite)}</code>"
+                    if favorite else None
+                ),
+                games_line=profile_service.build_games_line(games) or None,
             ),
             parse_mode=ParseMode.HTML,
         )

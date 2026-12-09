@@ -50,6 +50,7 @@ from database.db import Database
 from database.models import ChatUser, Punishment, UserProfile, utcnow
 from services import admin as admin_service
 from services import antiraid as antiraid_service
+from services import achievements, social
 from services import join_queue as join_queue_service
 from services import service_cleanup as service_cleanup_service
 from services import permissions, profile as profile_service, punishment
@@ -59,6 +60,10 @@ from handlers import antiraid as antiraid_ui
 from handlers import rules as rules_ui
 
 logger = logging.getLogger(__name__)
+
+ACTIVITY_REP_STEP: Final[int] = 50
+ACTIVITY_REP_DAILY: Final[int] = 3
+MESSAGE_ACHIEVEMENTS: Final[frozenset[int]] = frozenset({100, 1000, 10000})
 
 router: Final[Router] = Router(name="events")
 
@@ -211,8 +216,30 @@ class MessageCounterMiddleware(BaseMiddleware):
         await queries.ensure_user(
             self._db, author.id, author.username, author.first_name
         )
-        await queries.increment_messages(self._db, chat.id, author.id)
+        chat_count, total_count = await queries.increment_messages(
+            self._db, chat.id, author.id
+        )
         await queries.log_message(self._db, chat.id, author.id)
+        await self._reward_activity(chat.id, author.id, chat_count, total_count)
+
+    async def _reward_activity(
+        self, chat_id: int, user_id: int, chat_count: int, total_count: int
+    ) -> None:
+        """Начислить репутацию за активность и выдать «сообщенческие» ачивки.
+
+        Репутация капается по +1 за каждые 50 сообщений в чате, но не более
+        трёх в сутки на чат — иначе флуд превращается в фарм репутации.
+        """
+        try:
+            if chat_count and chat_count % ACTIVITY_REP_STEP == 0:
+                await social.award_rep(
+                    self._db, chat_id, user_id, 1,
+                    kind="activity", daily_cap=ACTIVITY_REP_DAILY,
+                )
+            if total_count in MESSAGE_ACHIEVEMENTS:
+                await achievements.check_messages(self._db, user_id, total_count)
+        except Exception as exc:
+            error_handler.log_exception("награде за активность", exc)
 
     async def _check_spam(self, message: Message, bot: Optional[Bot]) -> None:
         """Проверить сообщение на флуд и ограничить нарушителя.

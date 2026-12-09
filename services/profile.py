@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Final, Optional, Sequence
+from typing import Final, Mapping, Optional, Sequence
 
 import config
 from database.models import (
@@ -161,6 +161,17 @@ def build_main_menu_text(guarded_count: int = 0) -> str:
 
 
 CHANGELOG: Final[dict[str, str]] = {
+    "1.5.0": (
+        "• Новая игра «Мафия»: лобби в чате, роли в личке, ночные действия "
+        "мафии/доктора/шерифа и дневное голосование.\n"
+        "• Уровни профиля: полоска прогресса по сообщениям и звания.\n"
+        "• Достижения: 13 ачивок за сообщения, репутацию, игры, брак и ферму — "
+        "каждая даёт бонус к репутации.\n"
+        "• Настройки профиля: статус, любимая РП, скрытие ямок и статистики.\n"
+        "• Репутация растёт за активность (с антифлуд-лимитом), победы в играх, "
+        "ответные плюсы и достижения.\n"
+        "• Команды .ачивки, .настройки, .статус и .любимаярп."
+    ),
     "1.4.0": (
         "• Новая команда .рп (и просто «рп») — список всех РП-команд "
         "свёрнутой цитатой.\n"
@@ -249,12 +260,42 @@ def build_capabilities_text() -> str:
     )
 
 
+def build_status_line(settings: Mapping[str, object]) -> str:
+    """Строка статуса из настроек профиля (или пустая строка)."""
+    emoji = str(settings.get("status_emoji") or "").strip()
+    text = str(settings.get("status_text") or "").strip()
+    if not emoji and not text:
+        return ""
+    return f"💭 {emoji} {escape_text(text)}".replace("  ", " ").strip()
+
+
+def build_games_line(games: Mapping[str, int]) -> str:
+    """Компактная строка побед в играх (или пустая строка)."""
+    duels = int(games.get("duels_won", 0))
+    mafia = int(games.get("mafia_won", 0))
+    jackpots = int(games.get("jackpots", 0))
+    parts = []
+    if duels:
+        parts.append(f"⚔️ {duels}")
+    if mafia:
+        parts.append(f"🕵️ {mafia}")
+    if jackpots:
+        parts.append(f"🎰 {jackpots}")
+    return f"🎮 Игры: {' · '.join(parts)}" if parts else ""
+
+
 def build_profile_text(
     profile: Optional[UserProfile],
     stats: dict[str, int],
     warns_by_chat: Sequence[tuple[int, int]],
     chat_titles: dict[int, str],
     active_punishments: int,
+    *,
+    level_line: Optional[str] = None,
+    achievements_line: Optional[str] = None,
+    status_line: Optional[str] = None,
+    favorite_line: Optional[str] = None,
+    games_line: Optional[str] = None,
 ) -> str:
     """Собрать карточку профиля пользователя.
 
@@ -263,6 +304,11 @@ def build_profile_text(
     :param warns_by_chat: список ``(chat_id, количество варнов)``.
     :param chat_titles: соответствие ``chat_id → название чата``.
     :param active_punishments: сколько активных наказаний у пользователя.
+    :param level_line: готовая строка уровня (см. :mod:`services.levels`).
+    :param achievements_line: готовая строка достижений.
+    :param status_line: статус пользователя из настроек профиля.
+    :param favorite_line: любимая РП-команда.
+    :param games_line: статистика игр.
     """
     reputation = int(stats.get("reputation", profile.reputation if profile else 0))
     total_messages = int(stats.get("total_messages", profile.total_messages if profile else 0))
@@ -282,10 +328,17 @@ def build_profile_text(
         "👤 Твой профиль~\n",
         f"📛 Имя: {escape_text(display_name(profile))}",
         f"📊 Репутация: {reputation} {reputation_scale(reputation)}",
-        f"💬 Всего сообщений: {format_number(total_messages)}",
-        f"🏷 Метки банов: {ban_marks} чатов",
-        warns_block,
     ]
+    for extra in (status_line, level_line, achievements_line, games_line, favorite_line):
+        if extra:
+            parts.append(extra)
+    parts.extend(
+        [
+            f"💬 Всего сообщений: {format_number(total_messages)}",
+            f"🏷 Метки банов: {ban_marks} чатов",
+            warns_block,
+        ]
+    )
     if active_punishments:
         parts.append(f"🚷 Активных наказаний: {active_punishments}")
 
@@ -468,6 +521,11 @@ def build_self_info_text(
     username: Optional[str] = None,
     *,
     is_admin: bool = False,
+    level_line: Optional[str] = None,
+    achievements_line: Optional[str] = None,
+    status_line: Optional[str] = None,
+    favorite_line: Optional[str] = None,
+    games_line: Optional[str] = None,
 ) -> str:
     """Карточка профиля для команды ``.яинфо`` — профиль того, кто её вызвал.
 
@@ -483,6 +541,11 @@ def build_self_info_text(
     :param fallback_name: имя из Telegram, если профиля в базе ещё нет.
     :param username: юзернейм из Telegram (только для обычных участников).
     :param is_admin: скрыть личность автора и показать плашку «АДМИН».
+    :param level_line: готовая строка уровня.
+    :param achievements_line: готовая строка достижений.
+    :param status_line: статус из настроек профиля (не показывается админам).
+    :param favorite_line: любимая РП-команда (не показывается админам).
+    :param games_line: статистика игр.
     """
     reputation = int(stats.get("reputation", profile.reputation if profile else 0))
     total_messages = int(
@@ -511,9 +574,18 @@ def build_self_info_text(
             "",
         ]
 
-    lines.extend(
+    stat_lines = [
+        f"📊 Репутация: {reputation} {reputation_scale(reputation)}",
+    ]
+    for extra in (level_line, achievements_line, games_line):
+        if extra:
+            stat_lines.append(extra)
+    if not is_admin:
+        for extra in (status_line, favorite_line):
+            if extra:
+                stat_lines.append(extra)
+    stat_lines.extend(
         [
-            f"📊 Репутация: {reputation} {reputation_scale(reputation)}",
             f"💬 Сообщений в чате: {format_number(messages)}",
             f"🌍 Сообщений всего: {format_number(total_messages)}",
             f"⚠️ Предупреждения: {warns}/{config.MAX_WARNS}",
@@ -521,6 +593,7 @@ def build_self_info_text(
             f"📅 В чате с: {format_moment(joined)}",
         ]
     )
+    lines.extend(stat_lines)
 
     if punishments:
         lines.extend(["", "🚷 Активные наказания:"])

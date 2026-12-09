@@ -45,6 +45,39 @@ CREATE TABLE IF NOT EXISTS rep_votes (
 CREATE INDEX IF NOT EXISTS idx_rep_votes ON rep_votes (from_id, created_at);
 CREATE TABLE IF NOT EXISTS user_about (user_id INTEGER PRIMARY KEY, about TEXT NOT NULL DEFAULT '');
 
+CREATE TABLE IF NOT EXISTS profile_settings (
+    user_id      INTEGER PRIMARY KEY,
+    favorite_rp  TEXT    NOT NULL DEFAULT '',
+    status_emoji TEXT    NOT NULL DEFAULT '',
+    status_text  TEXT    NOT NULL DEFAULT '',
+    hide_coins   INTEGER NOT NULL DEFAULT 0,
+    hide_stats   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS achievements (
+    user_id     INTEGER NOT NULL,
+    code        TEXT    NOT NULL,
+    unlocked_at REAL    NOT NULL,
+    PRIMARY KEY (user_id, code)
+);
+
+CREATE TABLE IF NOT EXISTS game_stats (
+    user_id    INTEGER PRIMARY KEY,
+    duels_won  INTEGER NOT NULL DEFAULT 0,
+    mafia_won  INTEGER NOT NULL DEFAULT 0,
+    jackpots   INTEGER NOT NULL DEFAULT 0,
+    farm_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS rep_awards (
+    chat_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    day     TEXT    NOT NULL,
+    kind    TEXT    NOT NULL,
+    amount  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, user_id, day, kind)
+);
+
 CREATE TABLE IF NOT EXISTS users (
     user_id             INTEGER PRIMARY KEY,
     username            TEXT,
@@ -154,6 +187,8 @@ CREATE INDEX IF NOT EXISTS idx_message_log_chat     ON message_log (chat_id, cre
 CREATE INDEX IF NOT EXISTS idx_complaints_status    ON complaints (status, created_at);
 CREATE INDEX IF NOT EXISTS idx_complaints_user      ON complaints (user_id, status);
 CREATE INDEX IF NOT EXISTS idx_admin_log_created    ON admin_log (created_at);
+CREATE INDEX IF NOT EXISTS idx_achievements_user    ON achievements (user_id);
+CREATE INDEX IF NOT EXISTS idx_rep_awards_user      ON rep_awards (user_id, day);
 """
 
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (
@@ -383,6 +418,25 @@ class Database:
             return int(cursor.rowcount)
 
         return int(await self._run_with_retry("execute_rowcount", action))
+
+    async def execute_returning(
+        self, sql: str, params: Sequence[Any] = ()
+    ) -> Optional[aiosqlite.Row]:
+        """Выполнить ``INSERT/UPDATE ... RETURNING`` и вернуть первую строку.
+
+        SQLite поддерживает ``RETURNING`` с версии 3.35, поэтому изменение и
+        чтение нового значения выполняются одним запросом — это важно для
+        счётчиков сообщений, которые обновляются на каждое сообщение в чате.
+        """
+
+        async def action(connection: aiosqlite.Connection) -> Optional[aiosqlite.Row]:
+            cursor = await connection.execute(sql, params)
+            row = await cursor.fetchone()
+            await cursor.close()
+            await connection.commit()
+            return row
+
+        return await self._run_with_retry("execute_returning", action)
 
     async def execute_many(self, sql: str, params: Iterable[Sequence[Any]] = ()) -> None:
         """Выполнить запрос пакетно (executemany)."""

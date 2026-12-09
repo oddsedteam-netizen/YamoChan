@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from database import queries
 from database.db import Database
 from handlers.social import command, label, ready, target_id
-from services import permissions, social
+from services import achievements, permissions, social
 from utils import error_handler
 
 router: Final[Router] = Router(name="games")
@@ -33,9 +33,12 @@ HELP = (
     "<code>.кубик 50</code> — против меня\n"
     "<code>.слоты 50</code>\n"
     "<code>.дуэль 50</code> — реплаем\n"
+    "<code>.мафия</code> — партия в чате (роли в личке)\n"
     "<code>.игры вкл</code> / <code>выкл</code> — админам\n\n"
-    "👤 <code>.профиль</code>, <code>.осебе текст</code>, <code>+реп</code> реплаем, <code>.топреп</code>\n"
-    "❤️ <code>.отношения</code>, <code>.брак</code>, <code>.расстаться</code>, <code>.развод да</code>, <code>.браки</code>\n"
+    "👤 <code>.профиль</code>, <code>.ачивки</code>, <code>.настройки</code>, "
+    "<code>.осебе текст</code>, <code>+реп</code> реплаем, <code>.топреп</code>\n"
+    "❤️ <code>.отношения</code>, <code>.брак</code>, <code>.расстаться</code>, "
+    "<code>.развод да</code>, <code>.браки</code>\n"
     "📊 <code>.опрос Вопрос | да | нет</code> (<code>.опрос открытый …</code> — с именами)"
 )
 
@@ -92,7 +95,11 @@ async def farm(message: Message, db: Database) -> None:
     if wait:
         await message.reply(f"🌱 Ещё растёт: {wait // 3600} ч {wait % 3600 // 60} мин")
     else:
-        await message.reply(f"🌾 Собрано {amount} 🪙")
+        count = await social.bump_game_stat(db, user.id, "farm_count")
+        awarded = await achievements.check_stat(db, user.id, "farm_count", count)
+        await message.reply(
+            f"🌾 Собрано {amount} 🪙" + achievements.new_awarded_line(awarded)
+        )
 
 
 @router.message(command("баланс"))
@@ -158,10 +165,22 @@ async def slots(message: Message, args: str, db: Database) -> None:
         error_handler.log_exception("слотах", exc)
         return
     # 64 — три семёрки, 1/22/43 — остальные тройки.
-    multiplier = 30 if value == 64 else 10 if value in (1, 22, 43) else 0
+    jackpot = value == 64
+    multiplier = 30 if jackpot else 10 if value in (1, 22, 43) else 0
     if multiplier:
         await social.add_coins(db, message.chat.id, user.id, bet * multiplier)
-    await message.reply(f"🎰 {'+' + str(bet * (multiplier - 1)) if multiplier else '−' + str(bet)}")
+    suffix = ""
+    if jackpot:
+        await social.award_rep(
+            db, message.chat.id, user.id, 1, kind="jackpot", daily_cap=1
+        )
+        count = await social.bump_game_stat(db, user.id, "jackpots")
+        awarded = await achievements.check_stat(db, user.id, "jackpots", count)
+        suffix = achievements.new_awarded_line(awarded)
+    await message.reply(
+        f"🎰 {'+' + str(bet * (multiplier - 1)) if multiplier else '−' + str(bet)}"
+        + suffix
+    )
 
 
 @router.message(command("дуэль"))
@@ -214,8 +233,12 @@ async def duel_answer(callback: CallbackQuery, db: Database, bot: Bot) -> None:
         else:
             winner = random.choice((author, who))
             await social.add_coins(db, chat_id, winner, bet * 2)
+            await social.award_rep(db, chat_id, winner, 1, kind="duel", daily_cap=3)
+            wins = await social.bump_game_stat(db, winner, "duels_won")
+            awarded = await achievements.check_stat(db, winner, "duels_won", wins)
             await callback.message.edit_text(
                 f"⚔️ Победил(а) {await label(bot, db, chat_id, winner)}: +{bet} 🪙"
+                + achievements.new_awarded_line(awarded)
             )
         await callback.answer()
     except Exception as exc:

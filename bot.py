@@ -40,6 +40,7 @@ from handlers import (
     events,
     faq,
     games,
+    mafia,
     moderation,
     quiet_hours,
     roleplay,
@@ -203,6 +204,7 @@ def build_dispatcher(db: Database) -> Dispatcher:
     # Раньше РП: свои команды чата не должны перекрывать встроенные.
     dispatcher.include_router(social.router)
     dispatcher.include_router(games.router)
+    dispatcher.include_router(mafia.router)
     dispatcher.include_router(roleplay.router)
     dispatcher.include_router(rp_custom.router)
     dispatcher.include_router(call.router)

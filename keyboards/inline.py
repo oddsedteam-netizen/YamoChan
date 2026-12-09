@@ -6,7 +6,8 @@
       ``antiraid:`` (меню антирейда), ``shield:`` (снятие защиты из меню),
       ``nsfw:`` (экран настройки 18+ команд), ``call:``,
       ``rules:`` (правила чата), ``greeting:`` (приветствие и муты
-      помеченным) и ``faq:`` (гайд по возможностям);
+      помеченным), ``pset:`` (настройки профиля) и ``faq:`` (гайд по
+      возможностям);
     * раскладка собирается через :class:`InlineKeyboardBuilder` и
       :meth:`InlineKeyboardBuilder.adjust`: важные кнопки занимают всю ширину
       ряда, второстепенные могут стоять парами;
@@ -53,6 +54,7 @@ CB_QUIET: str = "quiet:"
 CB_RPC: str = "rpc:"
 CB_ADM: str = "adm:"
 CB_COMPLAINT: str = "complaint:"
+CB_PSET: str = "pset:"
 
 BACK_MENU: str = "menu"
 BACK_MAIN: str = "main"
@@ -288,6 +290,25 @@ def faq_section_keyboard() -> InlineKeyboardMarkup:
 def profile_keyboard() -> InlineKeyboardMarkup:
     """Карточка профиля: одна широкая кнопка возврата в главное меню."""
     return back_to_menu_keyboard()
+
+
+def profile_settings_keyboard(settings: dict[str, object]) -> InlineKeyboardMarkup:
+    """Настройки профиля в чате: видимость ямок и статистики.
+
+    :param settings: результат :func:`services.social.get_profile_settings`.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text=f"🪙 Ямки: {state_mark(not settings.get('hide_coins'))}",
+        callback_data=f"{CB_PSET}toggle:coins",
+    )
+    builder.button(
+        text=f"📊 Статистика: {state_mark(not settings.get('hide_stats'))}",
+        callback_data=f"{CB_PSET}toggle:stats",
+    )
+    builder.button(text="✖️ Закрыть", callback_data=f"{CB_PSET}close")
+    builder.adjust(1)
+    return builder.as_markup()
 
 
 def chats_keyboard(chats: Sequence[ChatInfo]) -> InlineKeyboardMarkup:

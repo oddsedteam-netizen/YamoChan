@@ -17,7 +17,9 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 import config
 from database import queries
 from database.db import Database
-from services import cooldown, permissions, social
+from keyboards import inline
+from services import achievements, cooldown, levels, permissions, social
+from services import profile as profile_service
 from utils import command_filter, error_handler, html_utils, telegram
 
 router: Final[Router] = Router(name="social")
@@ -106,7 +108,7 @@ async def reputation_vote(message: Message, db: Database, bot: Bot) -> None:
         return
     text = message.text.strip().lower()
     delta = REP_WORDS[text]
-    refusal = await social.vote(db, message.chat.id, user.id, target, delta)
+    refusal, applied = await social.vote(db, message.chat.id, user.id, target, delta)
     if refusal:
         # Голый «+» часто значит «согласен» — на него не ругаемся.
         if text != "+":
@@ -116,13 +118,27 @@ async def reputation_vote(message: Message, db: Database, bot: Bot) -> None:
             )
         return
     profile = await queries.get_user(db, target)
+    bonus = applied - delta
+    suffix = f" (бонус +{bonus})" if bonus > 0 else ""
     await message.reply(
-        f"{'📈' if delta > 0 else '📉'} Репутация {await label(bot, db, message.chat.id, target)}: "
-        f"<b>{profile.reputation}</b>"
+        f"{'📈' if applied > 0 else '📉'} Репутация {await label(bot, db, message.chat.id, target)}: "
+        f"<b>{profile.reputation}</b>{suffix}"
     )
 
 
 # ---------- профиль ----------
+
+def settings_text(settings: dict) -> str:
+    """Текст меню настроек профиля."""
+    return (
+        "⚙️ <b>Настройки профиля</b>\n"
+        f"🪙 Ямки в профиле: {'видны' if not settings.get('hide_coins') else 'скрыты'}\n"
+        f"📊 Статистика: {'видна' if not settings.get('hide_stats') else 'скрыта'}\n\n"
+        "💭 <code>.статус 😸 мур</code> — статус\n"
+        "💞 <code>.любимаярп обнять</code> — любимая РП\n"
+        "📝 <code>.осебе текст</code> — о себе"
+    )
+
 
 @router.message(command("профиль", "кто"))
 async def show_profile(message: Message, args: str, db: Database, bot: Bot) -> None:
@@ -136,26 +152,153 @@ async def show_profile(message: Message, args: str, db: Database, bot: Bot) -> N
             await message.reply("Не знаю такого пользователя~")
             return
         who = user.id
+    try:
+        await achievements.sync(db, who)
+    except Exception as exc:
+        error_handler.log_exception("проверке достижений", exc)
     profile = await queries.get_user(db, who)
     chat_user = await queries.get_chat_user(db, chat_id, who)
     couple = await social.couple_of(db, chat_id, who)
     about = await social.get_about(db, who)
+    settings = await social.get_profile_settings(db, who)
+    unlocked = await achievements.unlocked_codes(db, who)
+    games = await social.get_game_stats(db, who)
+    own = who == user.id
+
+    reputation = profile.reputation if profile is not None else 0
+    total_messages = profile.total_messages if profile is not None else 0
+    lines = [f"👤 <b>{await label(bot, db, chat_id, who)}</b>"]
+    for extra in (profile_service.build_status_line(settings),):
+        if extra:
+            lines.append(extra)
+    lines.append(f"⭐ Репутация: {reputation} — {social.rank(reputation)}")
+    lines.append(levels.level_line(total_messages))
+    lines.append(achievements.unlocked_line(unlocked))
+
+    hidden_stats = not own and bool(settings.get("hide_stats"))
+    hidden_coins = not own and bool(settings.get("hide_coins"))
+    game_text = profile_service.build_games_line(games)
+    if game_text and not hidden_stats:
+        lines.append(game_text)
+    if not hidden_coins:
+        lines.append(f"🪙 Ямки: {await social.balance(db, chat_id, who)}")
+    if not hidden_stats:
+        lines.append(f"💬 Сообщений в чате: {chat_user.messages_count if chat_user else 0}")
+        lines.append(f"⚠️ Варны: {chat_user.warns_count if chat_user else 0}/{config.MAX_WARNS}")
+
     status = "свободен(на)"
     if couple is not None:
         partner = await label(bot, db, chat_id, social.partner_of(couple, who))
         kind = "💍 в браке с" if couple["married"] else "💞 в отношениях с"
         status = f"{kind} {partner}, {days(couple['since'])} дн."
-    lines = [
-        f"👤 <b>{await label(bot, db, chat_id, who)}</b>",
-        f"⭐ Репутация: {profile.reputation} — {social.rank(profile.reputation)}",
-        f"🪙 Ямки: {await social.balance(db, chat_id, who)}",
-        f"💬 Сообщений в чате: {chat_user.messages_count if chat_user else 0}",
-        f"⚠️ Варны: {chat_user.warns_count if chat_user else 0}/{config.MAX_WARNS}",
-        f"❤️ {status}",
-    ]
+    lines.append(f"❤️ {status}")
+
+    favorite = str(settings.get("favorite_rp") or "").strip()
+    if favorite:
+        lines.append(f"💞 Любимая РП: <code>.{html_utils.h(favorite)}</code>")
     if about:
         lines.append(f"📝 {html_utils.h(about)}")
+    if own:
+        lines.append("⚙️ Настройки: <code>.настройки</code>")
     await message.reply("\n".join(lines))
+
+
+@router.message(command("ачивки", "достижения"))
+async def show_achievements(message: Message, db: Database) -> None:
+    user = await ready(message, db)
+    if user is None:
+        return
+    try:
+        awarded = await achievements.sync(db, user.id)
+        unlocked = await achievements.unlocked_codes(db, user.id)
+    except Exception as exc:
+        error_handler.log_exception("списке достижений", exc)
+        await message.reply("Не получилось загрузить достижения~")
+        return
+    await message.reply(
+        achievements.list_text(unlocked) + achievements.new_awarded_line(awarded)
+    )
+
+
+@router.message(command("настройки", "профильнастройки"))
+async def profile_settings(message: Message, db: Database) -> None:
+    user = await ready(message, db)
+    if user is None:
+        return
+    settings = await social.get_profile_settings(db, user.id)
+    await message.reply(
+        settings_text(settings),
+        reply_markup=inline.profile_settings_keyboard(settings),
+    )
+
+
+def parse_status(args: str) -> tuple[str, str]:
+    """Разобрать ``😸 мур`` на эмодзи и текст статуса."""
+    raw = " ".join(args.split())
+    if not raw:
+        return "", ""
+    first, _, rest = raw.partition(" ")
+    if len(first) <= 8 and not any(ch.isalpha() for ch in first):
+        return first, rest
+    return "", raw
+
+
+@router.message(command("статус"))
+async def set_status(message: Message, args: str, db: Database) -> None:
+    user = await ready(message, db)
+    if user is None:
+        return
+    emoji, text = parse_status(args)
+    await social.set_profile_setting(db, user.id, "status_emoji", emoji[:8])
+    await social.set_profile_setting(db, user.id, "status_text", text[:40])
+    if not emoji and not text:
+        await message.reply("Статус очищен~ 💭")
+    else:
+        await message.reply(f"💭 Статус: {emoji} {html_utils.h(text)}".strip())
+
+
+@router.message(command("любимаярп", "любимая"))
+async def set_favorite_rp(message: Message, args: str, db: Database) -> None:
+    user = await ready(message, db)
+    if user is None:
+        return
+    name = args.strip().lstrip("./!").split()[0].lower()[:32] if args.strip() else ""
+    await social.set_profile_setting(db, user.id, "favorite_rp", name)
+    if name:
+        await message.reply(f"💞 Любимая РП: <code>.{html_utils.h(name)}</code>")
+    else:
+        await message.reply("Любимая РП очищена~ 💞")
+
+
+@router.callback_query(F.data.startswith(inline.CB_PSET))
+async def profile_settings_callback(callback: CallbackQuery, db: Database) -> None:
+    """Переключатели «Ямки» и «Статистика» в настройках профиля."""
+    try:
+        parts = (callback.data or "").split(":")
+        action = parts[1] if len(parts) > 1 else ""
+        if action == "close":
+            if callback.message is not None:
+                await callback.message.edit_text("⚙️ Настройки закрыты~")
+            await callback.answer()
+            return
+        target = parts[-1]
+        field = {"coins": "hide_coins", "stats": "hide_stats"}.get(target)
+        user = callback.from_user
+        if action != "toggle" or field is None or user is None:
+            await callback.answer("Кнопка устарела~")
+            return
+        await queries.ensure_user(db, user.id, user.username, user.first_name)
+        settings = await social.get_profile_settings(db, user.id)
+        await social.set_profile_setting(db, user.id, field, not bool(settings[field]))
+        settings = await social.get_profile_settings(db, user.id)
+        if callback.message is not None:
+            await callback.message.edit_text(
+                settings_text(settings),
+                reply_markup=inline.profile_settings_keyboard(settings),
+            )
+        await callback.answer("Готово~")
+    except Exception as exc:
+        error_handler.log_exception("настройках профиля", exc)
 
 
 @router.message(command("осебе"))
@@ -228,10 +371,17 @@ async def answer_proposal(callback: CallbackQuery, db: Database, bot: Bot) -> No
         if answer != "yes":
             text = "💔 Отказ~"
         else:
-            text = await social.pair(db, chat_id, author, who, marry) or (
-                f"{'💍 Объявляю вас супругами' if marry else '💞 Теперь вы вместе'}: "
-                f"{await label(bot, db, chat_id, author)} и {await label(bot, db, chat_id, who)}!"
-            )
+            error = await social.pair(db, chat_id, author, who, marry)
+            if error:
+                text = error
+            else:
+                if marry:
+                    for partner in (author, who):
+                        await achievements.award(db, partner, "married")
+                text = (
+                    f"{'💍 Объявляю вас супругами' if marry else '💞 Теперь вы вместе'}: "
+                    f"{await label(bot, db, chat_id, author)} и {await label(bot, db, chat_id, who)}!"
+                )
         await callback.message.edit_text(text)
         await callback.answer()
     except Exception as exc:

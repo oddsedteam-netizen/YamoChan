@@ -25,7 +25,9 @@ from database.db import Database
 from database.models import ChatInfo
 from keyboards import inline
 from services import antiraid as antiraid_service
-from services import permissions, profile as profile_service
+from services import achievements, levels, permissions
+from services import profile as profile_service
+from services import social
 from utils import error_handler, html_utils, telegram
 
 logger = logging.getLogger(__name__)
@@ -141,16 +143,32 @@ async def _show_profile(callback: CallbackQuery, db: Database) -> None:
     if user is None:
         return
     profile = await queries.ensure_user(db, user.id, user.username, user.first_name)
+    try:
+        await achievements.sync(db, user.id)
+        profile = await queries.get_user(db, user.id) or profile
+    except Exception as exc:
+        error_handler.log_exception("проверке достижений в профиле", exc)
     stats = await queries.get_user_global_stats(db, user.id)
     warns_by_chat = await queries.get_user_warns_by_chat(db, user.id)
     pairs = await queries.get_user_chats(db, user.id)
     chat_titles = {chat.chat_id: chat.display_title for chat, _ in pairs}
     active_punishments = await queries.count_active_punishments_global(db, user.id)
+    settings = await social.get_profile_settings(db, user.id)
+    unlocked = await achievements.unlocked_codes(db, user.id)
+    games = await social.get_game_stats(db, user.id)
+    favorite = str(settings.get("favorite_rp") or "").strip()
 
     await _render(
         callback,
         profile_service.build_profile_text(
-            profile, stats, warns_by_chat, chat_titles, active_punishments
+            profile, stats, warns_by_chat, chat_titles, active_punishments,
+            level_line=levels.level_line(profile.total_messages),
+            achievements_line=achievements.unlocked_line(unlocked),
+            status_line=profile_service.build_status_line(settings) or None,
+            favorite_line=(
+                f"💞 Любимая РП: .{html_utils.h(favorite)}" if favorite else None
+            ),
+            games_line=profile_service.build_games_line(games) or None,
         ),
         inline.profile_keyboard(),
     )

@@ -645,20 +645,31 @@ async def set_member_presence(db: Database, chat_id: int, user_id: int, is_membe
     )
 
 
-async def increment_messages(db: Database, chat_id: int, user_id: int) -> None:
-    """Увеличить счётчики сообщений: локальный и глобальный."""
+async def increment_messages(db: Database, chat_id: int, user_id: int) -> tuple[int, int]:
+    """Увеличить счётчики сообщений: локальный и глобальный.
+
+    :returns: ``(сообщений в чате, сообщений всего)`` после приращения.
+    """
     await ensure_chat_user(db, chat_id, user_id)
-    await db.execute(
+    chat_row = await db.execute_returning(
         """
         UPDATE chat_users
            SET messages_count = messages_count + 1,
                last_message_at = ?,
                is_member = 1
          WHERE chat_id = ? AND user_id = ?
+        RETURNING messages_count
         """,
         (to_iso(utcnow()), chat_id, user_id),
     )
-    await increment_total_messages(db, user_id)
+    total_row = await db.execute_returning(
+        "UPDATE users SET total_messages = total_messages + 1 "
+        "WHERE user_id = ? RETURNING total_messages",
+        (user_id,),
+    )
+    chat_count = int(chat_row["messages_count"]) if chat_row is not None else 0
+    total_count = int(total_row["total_messages"]) if total_row is not None else 0
+    return chat_count, total_count
 
 
 async def set_user_banned(
