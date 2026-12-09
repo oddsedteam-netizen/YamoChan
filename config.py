@@ -27,7 +27,7 @@ load_dotenv(dotenv_path=LOCAL_ENV_FILE, override=True)
 
 BOT_TOKEN: Final[str] = os.getenv("BOT_TOKEN", "").strip()
 BOT_NAME: Final[str] = "YamoChan"
-BOT_VERSION: Final[str] = "1.6.0"
+BOT_VERSION: Final[str] = "1.6.1"
 
 DB_PATH: Final[Path] = Path(
     os.getenv("DB_PATH", str(BASE_DIR / "data" / "yamochan.db"))
@@ -314,7 +314,12 @@ NICK_CLEARED_TEXT: Final[str] = (
     "🎭 Ник сброшен — снова показываю имя из Telegram~"
 )
 NICK_ABSENT_TEXT: Final[str] = (
-    "🎭 Ник у тебя не задан~ Поставь его так: <code>+ник Мила</code>"
+    "🎭 Ник у тебя не задан~\nПоставь его так: <code>.ник Мила</code>"
+)
+NICK_SHOW_TEXT: Final[str] = (
+    "🎭 Твой ник: <b>{nick}</b>\n\n"
+    "Сменить: <code>.ник Новый</code>\n"
+    "Убрать: <code>.ник сброс</code>"
 )
 NICK_EMPTY_TEXT: Final[str] = (
     "Напиши ник после команды~\nПример: <code>+ник Мила</code>"
@@ -368,6 +373,10 @@ MARKED_MUTE_MAX_SECONDS: Final[int] = 30 * 24 * 60 * 60
 MARKED_MUTE_BAN_MARKS: Final[int] = 5
 MARKED_MUTE_REPUTATION: Final[int] = -20
 MARKED_MUTE_REASON: Final[str] = "Подозрительный аккаунт: метки банов / плохая репутация"
+
+FARM_SUPERCOIN_CHANCE: Final[float] = 0.10
+FARM_SUPERCOIN_BONUS: Final[int] = 100
+FARM_SUPERCOIN_TEXT: Final[str] = "✨ Супермонетка! +{bonus} 🪙"
 
 DISABLED_MOD_COMMANDS_KEY: Final[str] = "disabled_mod_commands"
 DISABLED_COMMAND_MESSAGE: Final[str] = (
@@ -433,6 +442,8 @@ RP_COMMENT_MAX_LENGTH: Final[int] = 200
 
 CHAT_LOCK_KEY: Final[str] = "chat_locked"
 CHAT_LOCK_COMMANDS: Final[tuple[str, ...]] = ("чат", "chat")
+# Префиксные формы: удобнее, чем знак «-» (работают как «-чат»).
+CHAT_CLOSE_COMMANDS: Final[tuple[str, ...]] = ("закрыть", "close")
 CHAT_LOCK_SIGN_CLOSE: Final[str] = "-"
 CHAT_LOCK_SIGN_OPEN: Final[str] = "+"
 

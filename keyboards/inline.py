@@ -6,8 +6,8 @@
       ``antiraid:`` (меню антирейда), ``shield:`` (снятие защиты из меню),
       ``nsfw:`` (экран настройки 18+ команд), ``call:``,
       ``rules:`` (правила чата), ``greeting:`` (приветствие и муты
-      помеченным), ``pset:`` (настройки профиля) и ``faq:`` (инструкция по
-      разделам с кнопками);
+      помеченным), ``pset:`` (настройки профиля), ``stat:`` (карточка статуса
+      с проверкой автора) и ``faq:`` (инструкция по разделам с кнопками);
     * раскладка собирается через :class:`InlineKeyboardBuilder` и
       :meth:`InlineKeyboardBuilder.adjust`: важные кнопки занимают всю ширину
       ряда, второстепенные могут стоять парами;
@@ -55,6 +55,7 @@ CB_RPC: str = "rpc:"
 CB_ADM: str = "adm:"
 CB_COMPLAINT: str = "complaint:"
 CB_PSET: str = "pset:"
+CB_STATUS: str = "stat:"
 
 BACK_MENU: str = "menu"
 BACK_MAIN: str = "main"
@@ -332,6 +333,47 @@ def capabilities_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="📖 Полная инструкция", callback_data=f"{CB_FAQ}main")
     builder.button(text="🔙 Назад в меню", callback_data=f"{CB_BACK}{BACK_MENU}")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def status_keyboard(user_id: int, has_status: bool) -> InlineKeyboardMarkup:
+    """Карточка статуса: изменить, удалить и закрыть.
+
+    В ``callback_data`` зашит идентификатор автора: нажимать кнопки может
+    только тот, кто вызвал ``.статус``, — проверяет обработчик.
+
+    :param user_id: идентификатор того, кто вызвал команду.
+    :param has_status: задан ли статус сейчас (иначе кнопки «Удалить» нет).
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✏️ Изменить" if has_status else "✏️ Задать",
+        callback_data=f"{CB_STATUS}edit:{user_id}",
+    )
+    if has_status:
+        builder.button(
+            text="🗑 Удалить",
+            callback_data=f"{CB_STATUS}del:{user_id}",
+        )
+    builder.button(text="✖️ Закрыть", callback_data=f"{CB_STATUS}close:{user_id}")
+    if has_status:
+        builder.adjust(2, 1)
+    else:
+        builder.adjust(1, 1)
+    return builder.as_markup()
+
+
+def status_prompt_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    """Клавиатура ожидания нового статуса: только отмена.
+
+    :param user_id: идентификатор автора карточки.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✖️ Отмена",
+        callback_data=f"{CB_STATUS}cancel:{user_id}",
+    )
     builder.adjust(1)
     return builder.as_markup()
 

@@ -1,14 +1,15 @@
-"""Команда ``+ник``: свой ник вместо данных аккаунта.
+"""Команда ника: ``+ник`` / ``-ник`` и обычные ``.ник`` / ``/ник`` / ``!ник``.
 
 Ник один на всё: он сохраняется в профиле и подставляется в профиль, РП-команды,
 наказания, вызовы, топы и приветствие. Пока ник задан, бот не показывает
 настоящее имя, ``@username`` и Telegram-ID — человек (или персона канала)
 остаётся узнаваемым только по нику.
 
-Форматы (как у ``-чат``/``+чат``, знак обязателен):
+Формы команды:
 
-    +ник Мила        — поставить ник (можно из нескольких слов)
-    -ник             — сбросить ник и вернуть имя из Telegram
+    +ник Мила / .ник Мила / /ник Мила / !ник Мила   — поставить ник
+    -ник / .ник сброс / .ник удалить                — сбросить ник
+    .ник / /ник / !ник (без аргументов)             — показать текущий ник
 
 Работает и в группе, и в личных сообщениях бота: ник общий для всего.
 """
@@ -26,6 +27,7 @@ from aiogram.types import Message
 import config
 from database import queries
 from database.db import Database
+from database.models import UserProfile
 from services import personas
 from utils import actors, error_handler, html_utils, nicknames
 
@@ -67,18 +69,29 @@ def _actor_label(actor: Optional[actors.Actor]) -> str:
     return "пользователь"
 
 
+def _nick_card_text(profile: UserProfile) -> str:
+    """Текст карточки ника: что стоит сейчас и как это поменять.
+
+    :param profile: профиль автора команды.
+    """
+    if profile.has_nick:
+        return config.NICK_SHOW_TEXT.format(nick=html_utils.h(profile.nick.strip()))
+    return config.NICK_ABSENT_TEXT
+
+
 @router.message(F.chat.type.in_(ALLOWED_CHAT_TYPES), NickCommandFilter())
 async def handle_nick_command(
     message: Message,
-    nick_action: bool,
+    nick_action: str,
     nick_value: str,
     db: Database,
 ) -> None:
-    """Сохранить или сбросить ник автора команды.
+    """Поставить, сбросить или показать ник автора команды.
 
     :param message: сообщение с командой.
-    :param nick_action: ``True`` — поставить ник, ``False`` — сбросить.
-    :param nick_value: значение ника (для сброса — пустая строка).
+    :param nick_action: ``set`` — поставить, ``clear`` — сбросить,
+        ``show`` — показать текущий ник.
+    :param nick_value: значение ника (для сброса и показа — пустая строка).
     :param db: соединение с базой данных (прокидывается middleware).
     """
     try:
@@ -98,9 +111,12 @@ async def handle_nick_command(
             await message.reply(config.NICK_EMPTY_TEXT)
             return
 
-        if not nick_action:
-            current = profile.nick.strip()
-            if not current:
+        if nick_action == nicknames.ACTION_SHOW:
+            await message.reply(_nick_card_text(profile))
+            return
+
+        if nick_action == nicknames.ACTION_CLEAR:
+            if not profile.nick.strip():
                 await message.reply(config.NICK_ABSENT_TEXT)
                 return
             await queries.set_user_nick(db, profile.user_id, "")
@@ -136,5 +152,5 @@ async def handle_nick_command(
         )
         await message.reply(config.NICK_SAVED_TEXT.format(nick=html_utils.h(saved)))
     except Exception as exc:
-        error_handler.log_exception("команде «+ник»", exc)
+        error_handler.log_exception("команде ника", exc)
         await error_handler.notify_user_softly(message)

@@ -1,12 +1,17 @@
-"""Команда «+ник»: разбор и проверка ника.
+"""Команда ника: ``+ник``, ``-ник`` и обычные ``.ник`` / ``/ник`` / ``!ник``.
 
 Ник — это имя, под которым человек (или персона канала) виден во всех
 текстах бота: в профиле, РП-командах, наказаниях, вызовах и списках. Ник
 один на всё: и для чатов, и для личных сообщений.
 
-Правила разбора повторяют ``-чат``/``+чат``: знак ``+`` ставит ник,
-``-`` сбрасывает. Без знака команда не срабатывает — иначе обычное слово
-«ник» в разговоре стирало бы имя.
+Формы команды:
+
+    +ник Мила / .ник Мила / /ник Мила / !ник Мила   — поставить ник
+    -ник / .ник сброс / .ник удалить                — сбросить ник
+    .ник / /ник (без аргументов)                    — показать текущий ник
+
+Знаки ``+``/``-`` остались ради привычки (как ``-чат``/``+чат``), но больше
+не обязательны: слэш и точка работают так же.
 """
 
 from __future__ import annotations
@@ -21,6 +26,14 @@ NICK_COMMANDS: Final[frozenset[str]] = frozenset(config.NICK_ALIASES)
 
 SIGNS: Final[tuple[str, str]] = (config.NICK_SIGN_SET, config.NICK_SIGN_CLEAR)
 
+ACTION_SET: Final[str] = "set"
+ACTION_CLEAR: Final[str] = "clear"
+ACTION_SHOW: Final[str] = "show"
+
+CLEAR_WORDS: Final[frozenset[str]] = frozenset(
+    {"сброс", "удалить", "очистить", "-", "clear", "reset"}
+)
+
 # Символы, которые ломают разметку или похожи на упоминание/команду.
 FORBIDDEN_CHARS: Final[re.Pattern[str]] = re.compile(r"[<>@/\\`\"'|]")
 
@@ -30,7 +43,7 @@ RESERVED_EXTRA: Final[frozenset[str]] = frozenset(
         "профиль", "кто", "осебе", "топреп", "отношения", "брак", "расстаться",
         "развод", "браки", "игры", "ферма", "баланс", "топ", "монетка", "кубик",
         "слоты", "казино", "дуэль", "опрос", "мафия", "mafia", "чат", "chat",
-        "реп", "rep", "ник", "nick", "никнейм",
+        "реп", "rep", "ник", "nick", "никнейм", "закрыть", "close",
     }
 )
 
@@ -43,22 +56,8 @@ def normalize(raw: Optional[str]) -> str:
     return " ".join(str(raw or "").split())
 
 
-def parse_nick_command(text: Optional[str]) -> Optional[tuple[bool, str]]:
-    """Разобрать ``+ник Мила`` / ``-ник``.
-
-    Ник пишется после знака и имени команды: ``+ник Мила Ким`` — валидный
-    ник из двух слов, ``-ник`` — сброс.
-
-    :param text: текст сообщения.
-    :returns: пара ``(ставить_ли_ник, значение)`` или ``None``, если это
-        не команда ника.
-    """
-    raw = (text or "").strip()
-    if len(raw) < 2:
-        return None
-    sign = raw[0]
-    if sign not in SIGNS:
-        return None
+def _parse_signed(raw: str) -> Optional[tuple[str, str]]:
+    """Разобрать форму со знаком: ``+ник Мила`` / ``-ник``."""
     body = raw[1:].lstrip()
     if not body:
         return None
@@ -66,7 +65,38 @@ def parse_nick_command(text: Optional[str]) -> Optional[tuple[bool, str]]:
     name = head.split("@", 1)[0].strip().lower()
     if name not in NICK_COMMANDS:
         return None
-    return sign == config.NICK_SIGN_SET, normalize(tail)
+    value = normalize(tail)
+    if raw[0] == config.NICK_SIGN_SET:
+        return (ACTION_SET, value) if value else (ACTION_SHOW, "")
+    return ACTION_CLEAR, ""
+
+
+def parse_nick_command(text: Optional[str]) -> Optional[tuple[str, str]]:
+    """Разобрать команду ника в пару ``(действие, значение)``.
+
+    Действие — ``set`` (поставить), ``clear`` (сбросить) или ``show``
+    (показать текущий ник). Понимает и знаки, и префиксы ``.``, ``/``, ``!``.
+
+    :param text: текст сообщения.
+    :returns: ``(действие, значение)`` или ``None``, если это не команда ника.
+    """
+    raw = (text or "").strip()
+    if len(raw) < 2:
+        return None
+    if raw[0] in SIGNS:
+        return _parse_signed(raw)
+    parsed = command_filter.split_command(raw, require_prefix=True)
+    if parsed is None:
+        return None
+    name, tail = parsed
+    if name not in NICK_COMMANDS:
+        return None
+    value = normalize(tail)
+    if not value:
+        return ACTION_SHOW, ""
+    if value.lower() in CLEAR_WORDS:
+        return ACTION_CLEAR, ""
+    return ACTION_SET, value
 
 
 def reserved_words() -> frozenset[str]:

@@ -710,23 +710,60 @@ def check_privacy() -> None:
 
 
 def check_nicknames() -> None:
-    """Проверить команду «+ник»: разбор, проверку и подстановку в профиль."""
+    """Проверить команду ника: разбор, проверку и подстановку в профиль."""
     from database.models import UserProfile
     from services import personas
     from utils import actors as actors_module, command_filter, nicknames
 
+    set_action = nicknames.ACTION_SET
+    clear_action = nicknames.ACTION_CLEAR
+    show_action = nicknames.ACTION_SHOW
+
     check(
         "+ник Мила распознан",
-        nicknames.parse_nick_command("+ник Мила") == (True, "Мила"),
+        nicknames.parse_nick_command("+ник Мила") == (set_action, "Мила"),
     )
-    check("-ник — сброс", nicknames.parse_nick_command("-ник") == (False, ""))
+    check(
+        ".ник Мила распознан (точка)",
+        nicknames.parse_nick_command(".ник Мила") == (set_action, "Мила"),
+    )
+    check(
+        "/ник Мила распознан (слэш)",
+        nicknames.parse_nick_command("/ник Мила") == (set_action, "Мила"),
+    )
+    check(
+        "!ник Мила распознан",
+        nicknames.parse_nick_command("!ник Мила") == (set_action, "Мила"),
+    )
+    check(
+        ".ник без аргумента — показать",
+        nicknames.parse_nick_command(".ник") == (show_action, ""),
+    )
+    check(
+        "/ник без аргумента — показать",
+        nicknames.parse_nick_command("/ник") == (show_action, ""),
+    )
+    check(
+        "+ник без аргумента — показать",
+        nicknames.parse_nick_command("+ник") == (show_action, ""),
+    )
+    check("-ник — сброс", nicknames.parse_nick_command("-ник") == (clear_action, ""))
+    check(
+        ".ник сброс — сброс",
+        nicknames.parse_nick_command(".ник сброс") == (clear_action, ""),
+    )
+    check(
+        "/ник удалить — сброс",
+        nicknames.parse_nick_command("/ник удалить") == (clear_action, ""),
+    )
     check(
         "ник из двух слов",
-        nicknames.parse_nick_command("+ник  Мила  Ким ") == (True, "Мила Ким"),
+        nicknames.parse_nick_command("+ник  Мила  Ким ") == (set_action, "Мила Ким"),
     )
     check("+чат — не ник", nicknames.parse_nick_command("+чат") is None)
     check("+реп — не ник", nicknames.parse_nick_command("+реп") is None)
     check("одинокий «+» — не ник", nicknames.parse_nick_command("+") is None)
+    check("«ник» без префикса — не команда", nicknames.parse_nick_command("ник") is None)
 
     check("ник: обычный подходит", nicknames.nick_problem("Мила") is None)
     check("ник: короткий", nicknames.nick_problem("Я") == "short")
@@ -989,6 +1026,169 @@ def check_rp_target_names() -> None:
     check("РП: цель по @нику канала", data.get("by_nick") == "Мила", str(data))
 
 
+def check_slash_commands() -> None:
+    """Проверить, что команды понимают `.`, `/` и `!` (а не только точку)."""
+    from handlers import call as call_handler
+    from handlers import moderation as mod
+    from handlers import roleplay as rp
+    from handlers import rules as rules_ui
+    from handlers import social as social_ui
+    from utils import command_filter
+
+    check("слэш: /статус", command_filter.split_command("/статус") == ("статус", ""))
+    check("слэш: /профиль", command_filter.split_command("/профиль") == ("профиль", ""))
+    check(
+        "слэш: /бан 1д",
+        mod.parse_command("/бан 1д") == mod.ParsedCommand(name="бан", args=["1д"]),
+    )
+    check("слэш: /калл", getattr(call_handler.parse_call("/калл"), "text", None) == "")
+    check("слэш: /обнять @user", rp.parse_roleplay("/обнять @user") is not None)
+    check("слэш: /рп", rp.parse_rp_list_command("/рп"))
+    check("слэш: /правила", rules_ui.parse_info_command("/правила") == "rules")
+    check("слэш: /яинфо", command_filter.split_command("/яинфо") == ("яинфо", ""))
+
+    fake = SimpleNamespace(text="/статус")
+    parsed = social_ui.command("статус")(fake)
+    check(
+        "слэш: фильтр команды статуса",
+        isinstance(parsed, dict) and parsed.get("name") == "статус",
+        str(parsed),
+    )
+
+    check("закрыть: .закрыть", mod.parse_chat_lock(".закрыть") is True)
+    check("закрыть: /закрыть", mod.parse_chat_lock("/закрыть") is True)
+    check("закрыть: !закрыть", mod.parse_chat_lock("!закрыть") is True)
+    check("закрыть: «закрыть» без префикса — не команда", mod.parse_chat_lock("закрыть") is None)
+    check("закрыть: -чат по-прежнему работает", mod.parse_chat_lock("-чат") is True)
+    check("открыть: +чат по-прежнему работает", mod.parse_chat_lock("+чат") is False)
+
+    vote = social_ui.parse_rep_vote
+    check("реп: «+»", vote("+") == 1)
+    check("реп: +реп", vote("+реп") == 1)
+    check("реп: -реп", vote("-реп") == -1)
+    check("реп: .реп", vote(".реп") == 1)
+    check("реп: /реп", vote("/реп") == 1)
+    check("реп: !реп", vote("!реп") == 1)
+    check("реп: .реп минус", vote(".реп минус") == -1)
+    check("реп: .реп -", vote(".реп -") == -1)
+    check("реп: .реп плюс", vote(".реп плюс") == 1)
+    check("реп: обычный текст — не голос", vote("привет") is None)
+    check("реп: «реп» без префикса — не команда", vote("реп") is None)
+
+
+def check_farm_supercoin() -> None:
+    """Проверить шанс и бонус супермонетки на ферме."""
+    import config
+    from services import social as social_service
+
+    check(
+        "супермонетка: шанс 10%",
+        abs(config.FARM_SUPERCOIN_CHANCE - 0.10) < 1e-9,
+        str(config.FARM_SUPERCOIN_CHANCE),
+    )
+    check(
+        "супермонетка: бонус 100",
+        config.FARM_SUPERCOIN_BONUS == 100,
+        str(config.FARM_SUPERCOIN_BONUS),
+    )
+    bonus = social_service.supercoin_bonus
+    check("супермонетка: 0.0 выпадает", bonus(0.0) == 100, str(bonus(0.0)))
+    check("супермонетка: 0.0999 выпадает", bonus(0.0999) == 100, str(bonus(0.0999)))
+    check("супермонетка: 0.1 не выпадает", bonus(0.1) == 0, str(bonus(0.1)))
+    check("супермонетка: 0.5 не выпадает", bonus(0.5) == 0, str(bonus(0.5)))
+    check("супермонетка: мусор не падает", bonus("мусор") == 0)
+    check(
+        "супермонетка: текст с бонусом",
+        "100" in config.FARM_SUPERCOIN_TEXT.format(bonus=100),
+        config.FARM_SUPERCOIN_TEXT,
+    )
+
+
+def check_status_card() -> None:
+    """Проверить карточку статуса: тексты, кнопки и проверку автора."""
+    from handlers import social as social_ui
+    from keyboards import inline
+    from services import profile as profile_service
+
+    empty = profile_service.build_status_card_text({})
+    check(
+        "статус: пустая карточка",
+        "не задан" in empty and ".статус" in empty,
+        empty,
+    )
+    filled = profile_service.build_status_card_text(
+        {"status_emoji": "😸", "status_text": "мур"}
+    )
+    check(
+        "статус: карточка со статусом",
+        "мур" in filled and "Изменить" in filled,
+        filled,
+    )
+    no_buttons = profile_service.build_status_card_text(
+        {"status_text": "мур"}, with_buttons=False
+    )
+    check(
+        "статус: карточка канала без кнопок",
+        "кнопк" not in no_buttons and "сброс" in no_buttons,
+        no_buttons,
+    )
+    check(
+        "статус: подсказка ввода",
+        "статус" in profile_service.build_status_prompt_text().lower(),
+    )
+    check(
+        "статус: подтверждение сохранения",
+        "мур" in profile_service.build_status_saved_text({"status_text": "мур"}),
+    )
+    check(
+        "статус: текст очистки",
+        "очищен" in profile_service.build_status_cleared_text(),
+    )
+
+    check("статус: разбор «😸 мур»", social_ui.parse_status("😸 мур") == ("😸", "мур"))
+    check("статус: разбор без эмодзи", social_ui.parse_status("мур") == ("", "мур"))
+    check("статус: пустой ввод", social_ui.parse_status("") == ("", ""))
+
+    keyboard = inline.status_keyboard(42, True)
+    callbacks = {
+        button.callback_data
+        for row in keyboard.inline_keyboard
+        for button in row
+    }
+    check(
+        "статус: кнопки несут id автора",
+        {"stat:edit:42", "stat:del:42", "stat:close:42"} <= callbacks,
+        str(sorted(callbacks)),
+    )
+    empty_callbacks = {
+        button.callback_data
+        for row in inline.status_keyboard(42, False).inline_keyboard
+        for button in row
+    }
+    check(
+        "статус: без статуса нет «Удалить»",
+        "stat:del:42" not in empty_callbacks,
+        str(sorted(empty_callbacks)),
+    )
+    prompt_callbacks = {
+        button.callback_data
+        for row in inline.status_prompt_keyboard(42).inline_keyboard
+        for button in row
+    }
+    check(
+        "статус: в подсказке только отмена",
+        prompt_callbacks == {"stat:cancel:42"},
+        str(sorted(prompt_callbacks)),
+    )
+
+    owner = SimpleNamespace(from_user=SimpleNamespace(id=42), data="stat:del:42")
+    stranger = SimpleNamespace(from_user=SimpleNamespace(id=7), data="stat:del:42")
+    anonymous = SimpleNamespace(from_user=None, data="stat:del:42")
+    check("статус: автор может нажать", social_ui._is_status_owner(owner, 42))
+    check("статус: чужой не может нажать", not social_ui._is_status_owner(stranger, 42))
+    check("статус: без автора не может", not social_ui._is_status_owner(anonymous, 42))
+
+
 def check_settings_roundtrip() -> None:
     """Проверить запись настроек: ключи не теряются, старые имена читаются."""
     import asyncio
@@ -1071,6 +1271,9 @@ def main() -> int:
         check_privacy()
         check_nicknames()
         check_rp_target_names()
+        check_slash_commands()
+        check_farm_supercoin()
+        check_status_card()
         check_instruction()
         check_settings_roundtrip()
         check_imports()

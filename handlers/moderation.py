@@ -46,6 +46,8 @@ UNKNOWN_COMMAND_PREFIXES: Final[tuple[str, ...]] = command_filter.COMMAND_PREFIX
 KNOWN_GROUP_COMMANDS: Final[frozenset[str]] = frozenset(
     set(config.MODERATION_COMMANDS)
     | set(config.RP_LIST_ALIASES)
+    | set(config.CHAT_CLOSE_COMMANDS)
+    | {"реп", "rep", "ник", "nick", "никнейм", "статус"}
     | {
         config.COMMAND_SYNC,
         config.COMMAND_DIAGNOSTICS,
@@ -163,16 +165,24 @@ CHAT_LOCK_SIGNS: Final[tuple[str, ...]] = (
 
 
 def parse_chat_lock(text: Optional[str]) -> Optional[bool]:
-    """Разобрать команду ``-чат`` / ``+чат``.
+    """Разобрать команду закрытия чата.
 
-    Знак обязателен: слово «чат» само по себе — обычная речь, и путать его с
-    командой нельзя.
+    Понимает знак (``-чат`` — закрыть, ``+чат`` — открыть) и обычную команду
+    с любым префиксом (``.``, ``/``, ``!``): ``.закрыть`` и ``/закрыть``
+    работают как ``-чат``.
 
     :param text: текст сообщения.
     :returns: ``True`` — закрыть чат, ``False`` — открыть, ``None`` — не команда.
     """
     raw = (text or "").strip()
-    if len(raw) < 2 or raw[0] not in CHAT_LOCK_SIGNS:
+    if len(raw) < 2:
+        return None
+    if raw[0] in command_filter.COMMAND_PREFIXES:
+        parsed = command_filter.split_command(raw, require_prefix=True)
+        if parsed is None or parsed[0] not in config.CHAT_CLOSE_COMMANDS:
+            return None
+        return True
+    if raw[0] not in CHAT_LOCK_SIGNS:
         return None
     body = raw[1:].lstrip()
     if not body:

@@ -6,6 +6,7 @@ import asyncio
 import time
 from typing import Any, Final, Optional
 
+import config
 from database.db import Database
 
 FARM_COOLDOWN = 4 * 3600
@@ -161,6 +162,24 @@ async def farm(db: Database, chat_id: int, user_id: int, amount: int) -> int:
         "SELECT farm_at FROM wallets WHERE chat_id = ? AND user_id = ?", (chat_id, user_id), default=now
     )
     return max(1, int(float(last) + FARM_COOLDOWN - now))
+
+
+def supercoin_bonus(roll: float) -> int:
+    """Сколько ямок даёт супермонетка при таком «броске кубика».
+
+    Отдельная чистая функция, чтобы шанс можно было проверить тестом:
+    ``random.random()`` отдаёт число из ``[0, 1)``.
+
+    :param roll: случайное число из ``[0, 1)``.
+    :returns: бонус в ямках (``0`` — супермонетка не выпала).
+    """
+    try:
+        value = float(roll)
+    except (TypeError, ValueError):
+        return 0
+    if 0.0 <= value < config.FARM_SUPERCOIN_CHANCE:
+        return int(config.FARM_SUPERCOIN_BONUS)
+    return 0
 
 
 async def top_coins(db: Database, chat_id: int) -> list[Any]:

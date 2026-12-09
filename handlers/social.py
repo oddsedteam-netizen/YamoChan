@@ -14,6 +14,8 @@ from typing import Final, Optional
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 import config
@@ -33,6 +35,18 @@ _proposals: dict[str, tuple[int, int, int, bool, float]] = {}
 
 ANON_TEXT = "Эта команда не для анонимов~ 🕶"
 NO_TARGET = "Ответь на сообщение человека или укажи @username~"
+STATUS_CLEAR_WORDS: Final[frozenset[str]] = frozenset(
+    {"сброс", "удалить", "очистить", "-", "clear", "reset"}
+)
+STATUS_CANCEL_WORDS: Final[frozenset[str]] = frozenset(
+    {"/cancel", "/отмена", "отмена", "cancel"}
+)
+
+
+class StatusStates(StatesGroup):
+    """Ожидание нового статуса после кнопки «✏️ Изменить»."""
+
+    waiting_text = State()
 
 
 def actor_of(message: Message) -> Optional[actors.Actor]:
@@ -123,12 +137,52 @@ def days(since: float) -> int:
 
 # ---------- репутация ----------
 
-REP_WORDS = {"+": 1, "+реп": 1, "+rep": 1, "-реп": -1, "-rep": -1}
+REP_WORDS: Final[dict[str, int]] = {
+    "+": 1,
+    "+реп": 1,
+    "+rep": 1,
+    "-реп": -1,
+    "-rep": -1,
+}
+REP_COMMAND_NAMES: Final[tuple[str, ...]] = ("реп", "rep")
+REP_MINUS_WORDS: Final[frozenset[str]] = frozenset(
+    {"-", "минус", "минусреп", "minus", "down"}
+)
 
 
-@router.message(lambda m: (m.text or "").strip().lower() in REP_WORDS and telegram.real_reply(m) is not None)
+def parse_rep_vote(text: Optional[str]) -> Optional[int]:
+    """Разобрать голос за репутацию.
+
+    Понимает и знаки, и обычные команды с любым префиксом (``.``, ``/``,
+    ``!``), поэтому ``+реп``, ``.реп`` и ``/реп`` — одно и то же:
+
+        + / +реп / +rep / .реп / /реп       → +1
+        -реп / -rep                         → −1
+        .реп минус / .реп -                 → −1
+
+    :param text: текст сообщения.
+    :returns: ``1``, ``-1`` или ``None``, если это не голос за репутацию.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    lowered = raw.lower()
+    if lowered in REP_WORDS:
+        return REP_WORDS[lowered]
+    parsed = command_filter.split_command(raw, require_prefix=True)
+    if parsed is None or parsed[0] not in REP_COMMAND_NAMES:
+        return None
+    args = parsed[1].split()
+    if args and args[0].lower() in REP_MINUS_WORDS:
+        return -1
+    return 1
+
+
+@router.message(
+    lambda m: parse_rep_vote(m.text) is not None and telegram.real_reply(m) is not None
+)
 async def reputation_vote(message: Message, db: Database, bot: Bot) -> None:
-    """Поставить плюс или минус репутации реплаем (``+``, ``+реп``, ``-реп``)."""
+    """Поставить плюс или минус репутации реплаем (``+``, ``+реп``, ``.реп``)."""
     actor = actor_of(message)
     if actor is None:
         return
@@ -139,7 +193,9 @@ async def reputation_vote(message: Message, db: Database, bot: Bot) -> None:
     if target is None or target == persona.id or cooldown.acquire(message.chat.id, persona.id):
         return
     text = message.text.strip().lower()
-    delta = REP_WORDS[text]
+    delta = parse_rep_vote(message.text) or 0
+    if not delta:
+        return
     refusal, applied = await social.vote(db, message.chat.id, persona.id, target, delta)
     if refusal:
         # Голый «+» часто значит «согласен» — на него не ругаемся.
@@ -158,6 +214,24 @@ async def reputation_vote(message: Message, db: Database, bot: Bot) -> None:
     )
 
 
+@router.message(
+    lambda m: (
+        parse_rep_vote(m.text) is not None
+        and telegram.real_reply(m) is None
+        and (m.text or "").strip()[:1] in command_filter.COMMAND_PREFIXES
+    )
+)
+async def reputation_vote_hint(message: Message, db: Database) -> None:
+    """Подсказать, что для оценки репутации нужен реплай.
+
+    Реагируем только на команду с префиксом (``.реп``, ``/реп``): одиночный
+    «+» в обычной речи подсказку не вызывает.
+    """
+    if await ready(message, db) is None:
+        return
+    await message.reply(NO_TARGET)
+
+
 # ---------- профиль ----------
 
 def settings_text(settings: dict) -> str:
@@ -166,7 +240,7 @@ def settings_text(settings: dict) -> str:
         "⚙️ <b>Настройки профиля</b>\n"
         f"🪙 Ямки в профиле: {'видны' if not settings.get('hide_coins') else 'скрыты'}\n"
         f"📊 Статистика: {'видна' if not settings.get('hide_stats') else 'скрыта'}\n\n"
-        "💭 <code>.статус 😸 мур</code> — статус\n"
+        "💭 <code>.статус</code> — статус с кнопками «Изменить»/«Удалить»\n"
         "💞 <code>.любимаярп обнять</code> — любимая РП\n"
         "📝 <code>.осебе текст</code> — о себе"
     )
@@ -275,18 +349,224 @@ def parse_status(args: str) -> tuple[str, str]:
     return "", raw
 
 
-@router.message(command("статус"))
-async def set_status(message: Message, args: str, db: Database) -> None:
-    user = await ready(message, db)
-    if user is None:
+async def _save_status(db: Database, user_id: int, raw: str) -> str:
+    """Сохранить статус из текста и вернуть подтверждение.
+
+    :param db: соединение с базой данных.
+    :param user_id: чей статус меняем.
+    :param raw: текст от пользователя (``😸 мур``).
+    """
+    emoji, text = parse_status(raw)
+    await social.set_profile_setting(db, user_id, "status_emoji", emoji[:8])
+    await social.set_profile_setting(db, user_id, "status_text", text[:40])
+    settings = await social.get_profile_settings(db, user_id)
+    return profile_service.build_status_saved_text(settings)
+
+
+async def _clear_status(db: Database, user_id: int) -> None:
+    """Убрать статус пользователя.
+
+    :param db: соединение с базой данных.
+    :param user_id: чей статус стираем.
+    """
+    await social.set_profile_setting(db, user_id, "status_emoji", "")
+    await social.set_profile_setting(db, user_id, "status_text", "")
+
+
+async def _edit_screen(
+    callback: CallbackQuery,
+    text: str,
+    markup: Optional[InlineKeyboardMarkup] = None,
+) -> None:
+    """Обновить сообщение карточки, не падая на устаревшем сообщении.
+
+    :param callback: нажатие на инлайн-кнопку.
+    :param text: новый текст экрана.
+    :param markup: новая клавиатура (``None`` — убрать кнопки).
+    """
+    message = callback.message if isinstance(callback.message, Message) else None
+    if message is None:
+        if callback.from_user is not None:
+            try:
+                await callback.bot.send_message(
+                    callback.from_user.id,
+                    html_utils.safe_html_text(text),
+                    reply_markup=markup,
+                )
+            except Exception as exc:
+                error_handler.log_exception("отправке карточки статуса", exc)
         return
-    emoji, text = parse_status(args)
-    await social.set_profile_setting(db, user.id, "status_emoji", emoji[:8])
-    await social.set_profile_setting(db, user.id, "status_text", text[:40])
-    if not emoji and not text:
-        await message.reply("Статус очищен~ 💭")
-    else:
-        await message.reply(f"💭 Статус: {emoji} {html_utils.h(text)}".strip())
+    await telegram.render_screen(message, text, markup)
+
+
+def _status_user_id(callback: CallbackQuery) -> int:
+    """Идентификатор автора карточки из ``callback_data`` (``0`` — битая)."""
+    parts = (callback.data or "").split(":")
+    raw = parts[-1] if parts else ""
+    return int(raw) if raw.lstrip("-").isdigit() else 0
+
+
+def _is_status_owner(callback: CallbackQuery, user_id: int) -> bool:
+    """Нажал ли кнопку именно тот, кто вызвал ``.статус``."""
+    user = callback.from_user
+    return user is not None and int(user.id) == int(user_id)
+
+
+async def _show_status_card(callback: CallbackQuery, db: Database, user_id: int) -> None:
+    """Показать карточку статуса с кнопками.
+
+    :param callback: нажатие на кнопку.
+    :param db: соединение с базой данных.
+    :param user_id: чей статус показываем.
+    """
+    settings = await social.get_profile_settings(db, user_id)
+    has_status = bool(profile_service.build_status_line(settings))
+    await _edit_screen(
+        callback,
+        profile_service.build_status_card_text(settings),
+        inline.status_keyboard(user_id, has_status),
+    )
+
+
+@router.message(command("статус"))
+async def status_command(
+    message: Message,
+    args: str,
+    db: Database,
+    state: FSMContext,
+) -> None:
+    """Показать статус с кнопками или задать новый.
+
+    Без аргументов команда больше не стирает статус: она показывает карточку,
+    где «Удалить» и «Изменить» нажимает только автор (проверка по id в
+    ``callback_data``). С аргументами — ставит статус, ``сброс``/``удалить``
+    стирают его командой.
+
+    :param message: сообщение с командой.
+    :param args: аргументы после команды.
+    :param db: соединение с базой данных.
+    :param state: состояние ожидания ввода (новая команда его сбрасывает).
+    """
+    persona = await ready(message, db)
+    if persona is None:
+        return
+    # Новая команда отменяет незавершённый ввод статуса с кнопки.
+    await state.clear()
+    raw = " ".join(args.split())
+    if raw.lower() in STATUS_CLEAR_WORDS:
+        await _clear_status(db, persona.id)
+        await message.reply(profile_service.build_status_cleared_text())
+        return
+    if not raw:
+        settings = await social.get_profile_settings(db, persona.id)
+        has_status = bool(profile_service.build_status_line(settings))
+        await message.reply(
+            profile_service.build_status_card_text(
+                settings, with_buttons=not persona.is_channel
+            ),
+            reply_markup=(
+                None
+                if persona.is_channel
+                else inline.status_keyboard(persona.id, has_status)
+            ),
+        )
+        return
+    await message.reply(await _save_status(db, persona.id, raw))
+
+
+@router.callback_query(F.data.startswith(inline.CB_STATUS))
+async def status_callback(
+    callback: CallbackQuery,
+    db: Database,
+    state: FSMContext,
+) -> None:
+    """Кнопки карточки статуса — только для того, кто её вызвал.
+
+    Формат ``callback_data``: ``stat:{edit|del|close|cancel}:{user_id}``.
+    Чужое нажатие не меняет ничего и показывает предупреждение.
+    """
+    try:
+        parts = (callback.data or "").split(":")
+        action = parts[1] if len(parts) > 1 else ""
+        user_id = _status_user_id(callback)
+        if not user_id or not _is_status_owner(callback, user_id):
+            await callback.answer("Это меню не твоё~ 🌸", show_alert=True)
+            return
+
+        if action == "close":
+            await _edit_screen(callback, "✖️ Окно закрыто~")
+            await callback.answer()
+            return
+        if action == "cancel":
+            await state.clear()
+            await _show_status_card(callback, db, user_id)
+            await callback.answer("Хорошо, отменила~ 🌸")
+            return
+        if action == "del":
+            await state.clear()
+            await _clear_status(db, user_id)
+            await _edit_screen(callback, profile_service.build_status_cleared_text())
+            await callback.answer("Статус удалён 🗑")
+            return
+        if action == "edit":
+            await state.clear()
+            await state.set_state(StatusStates.waiting_text)
+            await state.update_data(status_user_id=int(user_id))
+            await _edit_screen(
+                callback,
+                profile_service.build_status_prompt_text(),
+                inline.status_prompt_keyboard(user_id),
+            )
+            await callback.answer()
+            return
+
+        await _show_status_card(callback, db, user_id)
+        await callback.answer()
+    except Exception as exc:
+        error_handler.log_exception("кнопке статуса", exc)
+        await error_handler.notify_user_softly(callback)
+
+
+@router.message(
+    StatusStates.waiting_text,
+    lambda m: (m.text or "").strip().lower() in STATUS_CANCEL_WORDS
+    or (m.text or "").strip()[:1] not in command_filter.COMMAND_PREFIXES,
+)
+async def status_input(
+    message: Message,
+    state: FSMContext,
+    db: Database,
+) -> None:
+    """Принять новый статус, отправленный после кнопки «Изменить».
+
+    Статус может поменять только автор карточки: состояние FSM привязано к
+    паре «чат + пользователь», но id дополнительно сверяется с сохранённым.
+    Команды с префиксом сюда не попадают — их обрабатывают свои хендлеры.
+
+    :param message: сообщение с новым статусом.
+    :param state: состояние ожидания ввода.
+    :param db: соединение с базой данных.
+    """
+    try:
+        data = await state.get_data()
+        user_id = int(data.get("status_user_id") or 0)
+        actor = actor_of(message)
+        if actor is None or int(actor.key) != user_id:
+            await state.clear()
+            return
+        raw = (message.text or "").strip()
+        if not raw:
+            await message.reply("Пришли статус одним сообщением~ 💭")
+            return
+        if raw.lower() in STATUS_CANCEL_WORDS:
+            await state.clear()
+            await message.reply("Хорошо, отменила~ 🌸")
+            return
+        await state.clear()
+        await message.reply(await _save_status(db, user_id, raw))
+    except Exception as exc:
+        error_handler.log_exception("вводе статуса", exc)
+        await error_handler.notify_user_softly(message)
 
 
 @router.message(command("любимаярп", "любимая"))

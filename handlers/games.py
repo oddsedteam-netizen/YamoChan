@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import secrets
 import time
@@ -10,11 +11,14 @@ from typing import Final
 from aiogram import Bot, F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+import config
 from database import queries
 from database.db import Database
 from handlers.social import command, label, ready, target_id
 from services import achievements, permissions, social
 from utils import error_handler
+
+logger = logging.getLogger(__name__)
 
 router: Final[Router] = Router(name="games")
 router.message.filter(F.chat.type.in_({"group", "supergroup"}))
@@ -27,7 +31,8 @@ _polls: dict[int, float] = {}
 
 HELP = (
     "🎮 <b>Игры</b> (ямки — виртуальные)\n"
-    "<code>.ферма</code> — урожай раз в 4 часа\n"
+    "<code>.ферма</code> — урожай раз в 4 часа "
+    "(10% шанс супермонетки: +100 🪙)\n"
     "<code>.баланс</code>, <code>.топ</code>\n"
     "<code>.монетка 50 орёл</code> / <code>решка</code>\n"
     "<code>.кубик 50</code> — против меня\n"
@@ -36,11 +41,12 @@ HELP = (
     "<code>.мафия</code> — партия в чате (роли в личке)\n"
     "<code>.игры вкл</code> / <code>выкл</code> — админам\n\n"
     "👤 <code>.профиль</code>, <code>.ачивки</code>, <code>.настройки</code>, "
-    "<code>.осебе текст</code>, <code>+реп</code> реплаем, <code>.топреп</code>\n"
-    "🎭 <code>+ник Мила</code> — свой ник, <code>-ник</code> — сброс\n"
+    "<code>.осебе текст</code>, <code>.реп</code> реплаем, <code>.топреп</code>\n"
+    "🎭 <code>.ник Мила</code> — свой ник (или <code>.ник</code> — показать)\n"
     "❤️ <code>.отношения</code>, <code>.брак</code>, <code>.расстаться</code>, "
     "<code>.развод да</code>, <code>.браки</code>\n"
-    "📊 <code>.опрос Вопрос | да | нет</code> (<code>.опрос открытый …</code> — с именами)"
+    "📊 <code>.опрос Вопрос | да | нет</code> (<code>.опрос открытый …</code> — с именами)\n"
+    "💡 Команды понимают <code>.</code>, <code>/</code> и <code>!</code> — как удобнее"
 )
 
 
@@ -95,11 +101,21 @@ async def farm(message: Message, db: Database) -> None:
     wait = await social.farm(db, message.chat.id, user.id, amount)
     if wait:
         await message.reply(f"🌱 Ещё растёт: {wait // 3600} ч {wait % 3600 // 60} мин")
-    else:
-        count = await social.bump_game_stat(db, user.id, "farm_count")
-        awarded = await achievements.check_stat(db, user.id, "farm_count", count)
-        await message.reply(
-            f"🌾 Собрано {amount} 🪙" + achievements.new_awarded_line(awarded)
+        return
+    bonus = social.supercoin_bonus(random.random())
+    if bonus:
+        await social.add_coins(db, message.chat.id, user.id, bonus)
+    count = await social.bump_game_stat(db, user.id, "farm_count")
+    awarded = await achievements.check_stat(db, user.id, "farm_count", count)
+    lines = [f"🌾 Собрано {amount} 🪙"]
+    if bonus:
+        lines.append(config.FARM_SUPERCOIN_TEXT.format(bonus=bonus))
+    await message.reply(
+        "\n".join(lines) + achievements.new_awarded_line(awarded)
+    )
+    if bonus:
+        logger.info(
+            "Супермонетка в чате %s у %s: +%s ямок.", message.chat.id, user.id, bonus
         )
 
 

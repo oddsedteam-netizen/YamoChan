@@ -161,6 +161,15 @@ def build_main_menu_text(guarded_count: int = 0) -> str:
 
 
 CHANGELOG: Final[dict[str, str]] = {
+    "1.6.1": (
+        "• .статус без аргументов больше не стирает статус: показывает "
+        "карточку с кнопками «Изменить» и «Удалить», а нажать их может "
+        "только автор команды.\n"
+        "• .статус сброс — стереть статус командой.\n"
+        "• .ферма: шанс 10% найти супермонетку — +100 ямок сверху.\n"
+        "• Все команды понимают `.`, `/` и `!`: появились .ник/.закрыть/.реп "
+        "(+ник, -чат и +реп продолжают работать)."
+    ),
     "1.6.0": (
         "• Команды работают от лица канала (тгк): модерация, РП, игры, "
         "профиль, вызовы и ник.\n"
@@ -279,6 +288,61 @@ def build_status_line(settings: Mapping[str, object]) -> str:
     if not emoji and not text:
         return ""
     return f"💭 {emoji} {escape_text(text)}".replace("  ", " ").strip()
+
+
+def build_status_card_text(
+    settings: Mapping[str, object],
+    *,
+    with_buttons: bool = True,
+) -> str:
+    """Карточка статуса: что стоит сейчас и как это изменить.
+
+    Кнопки есть только у обычного автора: у персоны канала их нажать некому
+    (кнопку жмёт человек, а владельца канала проверить нельзя), поэтому
+    :func:`yamochan.handlers.social.status_command` просит текст без кнопок.
+
+    :param settings: настройки профиля из :func:`services.social.get_profile_settings`.
+    :param with_buttons: подсказывать ли кнопки под карточкой.
+    """
+    line = build_status_line(settings)
+    if with_buttons:
+        hint = (
+            "Выбери действие кнопкой ниже: «✏️ Изменить» или «🗑 Удалить» — "
+            "или задай новый статус: <code>.статус 😸 мур</code>"
+            if line
+            else "Задай статус кнопкой ниже или командой <code>.статус 😸 мур</code>"
+        )
+    else:
+        hint = (
+            "Сменить: <code>.статус 😸 мур</code>\n"
+            "Убрать: <code>.статус сброс</code>"
+        )
+    head = f"{line}\n\n" if line else "💭 Статус не задан~\n\n"
+    return f"{head}{hint}"
+
+
+def build_status_prompt_text() -> str:
+    """Подсказка при вводе нового статуса (после кнопки «Изменить»)."""
+    return (
+        "✏️ Пришли новый статус одним сообщением~\n\n"
+        "Например: <code>😸 мур</code> или <code>🌙 устала</code>\n"
+        "Эмодзи в начале — необязательно. Отмена: <code>/cancel</code>"
+    )
+
+
+def build_status_saved_text(settings: Mapping[str, object]) -> str:
+    """Подтверждение сохранения статуса.
+
+    :param settings: настройки профиля после сохранения.
+    """
+    line = build_status_line(settings)
+    return f"✅ Статус сохранён: {line}".strip()
+
+
+def build_status_cleared_text() -> str:
+    """Ответ на удаление статуса."""
+    return "🗑 Статус очищен~ 💭"
+
 
 
 def build_games_line(games: Mapping[str, int]) -> str:
