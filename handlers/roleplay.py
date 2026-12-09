@@ -188,7 +188,6 @@ RP_ALIASES: Final[dict[str, str]] = {
     "шлепнуть": "шлёпнуть",
     "отшлепать": "отшлёпать",
 }
-ANON_ADMIN_NAME: Final[str] = "Анонимный админ"
 
 NO_TARGET_TEXT: Final[str] = "А кого?~ 🤔"
 UNKNOWN_TARGET_TEXT: Final[str] = "Не могу найти этого пользователя~ 🤔"
@@ -524,14 +523,19 @@ async def resolve_target(
     token, rest = split_target_token(command.tail)
     reply = telegram.real_reply(message)
     if reply is not None and not token.startswith("@"):
-        # Анонимы и каналы: берём только то, что и так видно в чате
-        # (подпись или название). ID 0 — без ссылки и без записи в базу.
-        sender_chat = getattr(reply, "sender_chat", None)
-        if sender_chat is not None:
-            if sender_chat.id == message.chat.id:
-                name = getattr(reply, "author_signature", None) or ANON_ADMIN_NAME
-            else:
-                name = sender_chat.title or "канал"
+        # Автор сообщения, на которое ответили. У персоны канала есть ник из
+        # «+ник» — показываем именно его, а не название канала.
+        reply_actor = actors.resolve_actor(reply)
+        if reply_actor is None:
+            return None, "", UNKNOWN_TARGET_TEXT
+        if reply_actor.is_anonymous:
+            # У анонимного админа личности нет — только видимая подпись.
+            return (0, reply_actor.name), command.tail, None
+        if reply_actor.is_channel:
+            name = await personas.actor_display_name(
+                db, reply_actor, fallback=reply_actor.name
+            )
+            # ID 0: канал нельзя отметить ссылкой tg://user, имя будет жирным.
             return (0, name), command.tail, None
         reply_user = reply.from_user
         if reply_user is None or reply_user.is_bot:

@@ -878,6 +878,117 @@ def check_instruction() -> None:
     check("инструкция: без админ-панели", not admin_mentions, ", ".join(admin_mentions))
 
 
+def check_rp_target_names() -> None:
+    """Проверить, что цель РП-команды подписывается ником, а не названием.
+
+    Регресс: реплай на сообщение персоны канала раньше подписывался названием
+    канала, даже если у персоны был ник из «+ник».
+    """
+    import asyncio
+    import tempfile
+
+    from database import queries
+    from database.db import Database
+    from handlers import roleplay as rp
+
+    async def scenario() -> dict[str, object]:
+        """Прогнать сценарии целей на временной базе."""
+        path = Path(tempfile.gettempdir()) / "yamochan_check_targets.db"
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        db = Database(path)
+        await db.connect()
+        await db.init_schema()
+        result: dict[str, object] = {}
+        try:
+            await queries.ensure_chat(db, -100500, "Чат")
+            chat = SimpleNamespace(id=-100500, type="supergroup", title="Чат")
+            channel = SimpleNamespace(
+                id=-100777, type="channel", title="Тгк", username=None
+            )
+            author = SimpleNamespace(
+                id=42, first_name="Вася", username="vasya", is_bot=False
+            )
+
+            # Персона канала с ником.
+            await queries.ensure_user(db, -100777, None, "Тгк")
+            await queries.set_user_nick(db, -100777, "Мила")
+            channel_reply = SimpleNamespace(
+                chat=chat, sender_chat=channel, from_user=None, author_signature=None
+            )
+            message = SimpleNamespace(
+                chat=chat,
+                sender_chat=None,
+                from_user=author,
+                text=".обнять",
+                reply_to_message=channel_reply,
+            )
+            command = rp.ParsedRoleplay(name="обнять", args=[], tail="")
+            target, _, _ = await rp.resolve_target(message, command, db)
+            result["channel_nick"] = target[1] if target else None
+
+            # Пользователь с ником.
+            await queries.ensure_user(db, 43, "petya", "Петя")
+            await queries.set_user_nick(db, 43, "Лиса")
+            user_reply = SimpleNamespace(
+                chat=chat,
+                sender_chat=None,
+                from_user=SimpleNamespace(
+                    id=43, first_name="Петя", username="petya", is_bot=False
+                ),
+                author_signature=None,
+            )
+            message.reply_to_message = user_reply
+            target, _, _ = await rp.resolve_target(message, command, db)
+            result["user_nick"] = target[1] if target else None
+            result["user_id"] = target[0] if target else None
+
+            # Персона канала без ника — название канала.
+            await queries.set_user_nick(db, -100777, "")
+            message.reply_to_message = channel_reply
+            target, _, _ = await rp.resolve_target(message, command, db)
+            result["channel_title"] = target[1] if target else None
+
+            # Анонимный админ — только видимая подпись.
+            anon_reply = SimpleNamespace(
+                chat=chat,
+                sender_chat=SimpleNamespace(id=-100500, type="supergroup"),
+                from_user=None,
+                author_signature="Тайна",
+            )
+            message.reply_to_message = anon_reply
+            target, _, _ = await rp.resolve_target(message, command, db)
+            result["anonymous"] = target[1] if target else None
+
+            # Обращение по нику канала.
+            await queries.set_user_nick(db, -100777, "Мила")
+            message.reply_to_message = None
+            nick_command = rp.ParsedRoleplay(name="обнять", args=["@Мила"], tail="@Мила")
+            target, _, _ = await rp.resolve_target(message, nick_command, db)
+            result["by_nick"] = target[1] if target else None
+        finally:
+            await db.close()
+        return result
+
+    try:
+        data = asyncio.run(scenario())
+    except Exception as exc:  # noqa: BLE001
+        check("РП: цель с ником", False, f"{type(exc).__name__}: {exc}")
+        return
+    check("РП: цель-канал с ником", data.get("channel_nick") == "Мила", str(data))
+    check("РП: цель-человек с ником", data.get("user_nick") == "Лиса", str(data))
+    check("РП: цель-человек по id", data.get("user_id") == 43, str(data))
+    check(
+        "РП: канал без ника — название",
+        data.get("channel_title") == "Тгк",
+        str(data),
+    )
+    check("РП: аноним — подпись", data.get("anonymous") == "Тайна", str(data))
+    check("РП: цель по @нику канала", data.get("by_nick") == "Мила", str(data))
+
+
 def check_settings_roundtrip() -> None:
     """Проверить запись настроек: ключи не теряются, старые имена читаются."""
     import asyncio
@@ -959,6 +1070,7 @@ def main() -> int:
         check_call_logic()
         check_privacy()
         check_nicknames()
+        check_rp_target_names()
         check_instruction()
         check_settings_roundtrip()
         check_imports()
