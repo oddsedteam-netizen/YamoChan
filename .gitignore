@@ -16,6 +16,8 @@ venv/
 logs/
 data/
 .agent-coder/
+# локальная копия зипа второго разработчика (сохранена в ветке backup/dev-zip)
+yamochan2/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

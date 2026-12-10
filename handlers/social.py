@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import random
 import secrets
 import time
 from typing import Final, Optional
@@ -22,7 +23,7 @@ import config
 from database import queries
 from database.db import Database
 from keyboards import inline
-from services import achievements, cooldown, levels, permissions, personas, social
+from services import achievements, admin_tags, cooldown, items, levels, permissions, personas, pets, social
 from services import profile as profile_service
 from utils import actors, command_filter, error_handler, html_utils, telegram
 
@@ -31,10 +32,23 @@ router.message.filter(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 
 PROPOSAL_TTL = 300
 ABOUT_LIMIT = 200
-_proposals: dict[str, tuple[int, int, int, bool, float]] = {}
+# ключ → (чат, кто предлагает, кому, вид союза, срок действия)
+_proposals: dict[str, tuple[int, int, int, str, float]] = {}
+_declined: dict[tuple[int, int, int], float] = {}
 
-ANON_TEXT = "Эта команда не для анонимов~ 🕶"
+ANON_TEXT = (
+    "В анонимном режиме у меня нет твоего аккаунта, а раскрывать тебя я не стану~ 🕶\n"
+    "Эта команда сохраняет данные: напиши от своего имени или от имени канала."
+)
 NO_TARGET = "Ответь на сообщение человека или укажи @username~"
+NO_BUTTONS = "Канал сам не нажмёт кнопки, поэтому здесь он не участвует~ 📢"
+
+PROPOSAL_TEXT: Final[dict[str, tuple[str, str, str]]] = {
+    "date": ("отношения 💞", "💞 Теперь вы вместе", "💔 Отказ~"),
+    "engage": ("помолвку 💎", "💎 Объявляю помолвку", "💔 Отказ~"),
+    "marry": ("брак 💍", "💍 Объявляю вас супругами", "💔 Отказ~"),
+    "friend": ("дружбу 🤝", "🤝 Теперь вы друзья", "Отказ~ 🌧"),
+}
 STATUS_CLEAR_WORDS: Final[frozenset[str]] = frozenset(
     {"сброс", "удалить", "очистить", "-", "clear", "reset"}
 )
@@ -124,9 +138,9 @@ async def target_id(message: Message, db: Database, args: str) -> Optional[int]:
 
 
 async def label(bot: Bot, db: Database, chat_id: int, user_id: int) -> str:
-    """Имя без пинга. Админы — «Админ», как и в остальных публичных списках."""
-    if user_id in await permissions.get_chat_admin_ids(bot, chat_id):
-        return config.RP_ADMIN_LABEL
+    """Имя без пинга. Админы — их тег (по умолчанию «Админ»), как и в РП."""
+    if user_id > 0 and user_id in await permissions.get_chat_admin_ids(bot, chat_id):
+        return html_utils.h(await admin_tags.tag_for(db, chat_id, user_id))
     profile = await queries.get_user(db, user_id)
     return html_utils.h(profile.display_name if profile else "Участник")
 
@@ -292,12 +306,25 @@ async def show_profile(message: Message, args: str, db: Database, bot: Bot) -> N
         lines.append(f"💬 Сообщений в чате: {chat_user.messages_count if chat_user else 0}")
         lines.append(f"⚠️ Варны: {chat_user.warns_count if chat_user else 0}/{config.MAX_WARNS}")
 
+    if not hidden_stats:
+        count, top_level = await pets.best_level(db, chat_id, who)
+        if count:
+            lines.append(f"🐾 Питомцев: {count}, лучший — ур. {top_level}")
+        owned_items, worth = await items.collection_value(db, chat_id, who)
+        if owned_items:
+            lines.append(f"🏺 Коллекция: {owned_items}/{len(items.COLLECTIBLES)} (от {worth} 🪙)")
+
     status = "свободен(на)"
     if couple is not None:
         partner = await label(bot, db, chat_id, social.partner_of(couple, who))
-        kind = "💍 в браке с" if couple["married"] else "💞 в отношениях с"
-        status = f"{kind} {partner}, {days(couple['since'])} дн."
+        status = (
+            f"{social.stage(couple)} с {partner}, {days(couple['since'])} дн. · "
+            f"{social.love_level(couple['love'])}"
+        )
     lines.append(f"❤️ {status}")
+    friends = await social.friends_of(db, chat_id, who)
+    if friends:
+        lines.append(f"🤝 Друзей: {len(friends)}")
 
     favorite = str(settings.get("favorite_rp") or "").strip()
     if favorite:
@@ -633,9 +660,14 @@ async def top_rep(message: Message, db: Database, bot: Bot) -> None:
     await message.reply("⭐ <b>Топ репутации</b>\n" + ("\n".join(lines) or "Пока пусто~"))
 
 
-# ---------- отношения и браки ----------
+# ---------- отношения, браки, дружба ----------
 
-@router.message(command("отношения", "брак"))
+COMMAND_KIND: Final[dict[str, str]] = {
+    "отношения": "date", "помолвка": "engage", "брак": "marry", "дружба": "friend",
+}
+
+
+@router.message(command("отношения", "помолвка", "брак", "дружба"))
 async def propose(message: Message, args: str, name: str, db: Database, bot: Bot) -> None:
     user = await ready(message, db)
     if user is None:
@@ -644,28 +676,27 @@ async def propose(message: Message, args: str, name: str, db: Database, bot: Bot
     if who is None:
         await message.reply(NO_TARGET)
         return
-    if who < 0:
-        await message.reply("С персоной канала отношения не завести~ 🕶")
-        return
-    marry = name == "брак"
+    kind = COMMAND_KIND[name]
     chat_id = message.chat.id
-    error = await social.can_pair(db, chat_id, user.id, who, marry)
+    error = await social.can_start(db, chat_id, user.id, who, kind)
     if error:
         await message.reply(error)
         return
     now = time.time()
+    if _declined.get((chat_id, user.id, who), 0) > now:
+        await message.reply("Недавно уже отказали~ Подожди немного 🌧")
+        return
     for key in [k for k, v in _proposals.items() if v[4] < now]:
         del _proposals[key]
     key = secrets.token_hex(6)
-    _proposals[key] = (chat_id, user.id, who, marry, now + PROPOSAL_TTL)
+    _proposals[key] = (chat_id, user.id, who, kind, now + PROPOSAL_TTL)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="💖 Да", callback_data=f"pair:yes:{key}"),
         InlineKeyboardButton(text="💔 Нет", callback_data=f"pair:no:{key}"),
     ]])
-    what = "брак 💍" if marry else "отношения 💞"
     await message.reply(
         f"{await label(bot, db, chat_id, user.id)} предлагает "
-        f"<a href=\"tg://user?id={who}\">тебе</a> {what}\nНа ответ 5 минут.",
+        f"<a href=\"tg://user?id={who}\">тебе</a> {PROPOSAL_TEXT[kind][0]}\nНа ответ 5 минут.",
         reply_markup=keyboard,
     )
 
@@ -678,24 +709,26 @@ async def answer_proposal(callback: CallbackQuery, db: Database, bot: Bot) -> No
         if proposal is None or proposal[4] < time.time():
             await callback.answer("Предложение устарело~", show_alert=True)
             return
-        chat_id, author, who, marry, _expires = proposal
+        chat_id, author, who, kind, _expires = proposal
         if callback.from_user.id != who:
             await callback.answer("Это не тебе~ 🌸", show_alert=True)
             return
         _proposals.pop(key, None)
+        _, success, refusal = PROPOSAL_TEXT[kind]
         if answer != "yes":
-            text = "💔 Отказ~"
+            _declined[(chat_id, author, who)] = time.time() + social.DECLINE_PAUSE
+            text = refusal
         else:
-            error = await social.pair(db, chat_id, author, who, marry)
+            error = await social.pair(db, chat_id, author, who, kind)
             if error:
                 text = error
             else:
-                if marry:
+                if kind == "marry":
                     for partner in (author, who):
                         await achievements.award(db, partner, "married")
                 text = (
-                    f"{'💍 Объявляю вас супругами' if marry else '💞 Теперь вы вместе'}: "
-                    f"{await label(bot, db, chat_id, author)} и {await label(bot, db, chat_id, who)}!"
+                    f"{success}: {await label(bot, db, chat_id, author)} "
+                    f"и {await label(bot, db, chat_id, who)}!"
                 )
         await callback.message.edit_text(text)
         await callback.answer()
@@ -708,7 +741,8 @@ async def break_up(message: Message, args: str, name: str, db: Database) -> None
     user = await ready(message, db)
     if user is None:
         return
-    couple = await social.couple_of(db, message.chat.id, user.id)
+    chat_id = message.chat.id
+    couple = await social.couple_of(db, chat_id, user.id)
     if couple is None:
         await message.reply("Ты и так свободен(на)~")
     elif couple["married"] and name != "развод":
@@ -716,8 +750,9 @@ async def break_up(message: Message, args: str, name: str, db: Database) -> None
     elif couple["married"] and args.strip().lower() != "да":
         await message.reply("Точно? Напиши <code>.развод да</code>")
     else:
-        await social.unpair(db, couple["id"])
-        await message.reply("💔 Всё кончено~")
+        share = await social.unpair(db, chat_id, couple)
+        extra = f"\nСемейный счёт поделён: по {share} 🪙" if share else ""
+        await message.reply("💔 Всё кончено~" + extra)
 
 
 @router.message(command("браки"))
@@ -727,7 +762,156 @@ async def list_marriages(message: Message, db: Database, bot: Bot) -> None:
     chat_id = message.chat.id
     lines = [
         f"{await label(bot, db, chat_id, r['user1'])} 💍 {await label(bot, db, chat_id, r['user2'])} "
-        f"— {days(r['since'])} дн."
+        f"— {days(r['since'])} дн. · {social.love_level(r['love'])}"
         for r in await social.marriages(db, chat_id)
     ]
     await message.reply("💒 <b>Браки чата</b>\n" + ("\n".join(lines) or "Пока никого~"))
+
+
+@router.message(command("пара", "семья"))
+async def couple_card(message: Message, args: str, db: Database, bot: Bot) -> None:
+    user = await ready(message, db)
+    if user is None:
+        return
+    chat_id = message.chat.id
+    couple = await social.couple_of(db, chat_id, user.id)
+    if couple is None:
+        await message.reply("Ты свободен(на)~ Начни с <code>.отношения</code> реплаем 💞")
+        return
+    words = args.split()
+    if words and words[0].lower() in ("внести", "снять"):
+        if not couple["married"]:
+            await message.reply("Общий счёт появляется после свадьбы~ 💍")
+            return
+        amount = int(words[1]) if len(words) > 1 and words[1].isdecimal() else 0
+        deposit = words[0].lower() == "внести"
+        if not await social.bank_move(db, chat_id, couple["id"], user.id, amount, deposit):
+            await message.reply("Не вышло: проверь сумму и остаток~")
+            return
+        await message.reply(f"🏦 {'Внесено' if deposit else 'Снято'}: {amount} 🪙")
+        return
+    partner = await label(bot, db, chat_id, social.partner_of(couple, user.id))
+    lines = [
+        f"{social.stage(couple)} · {partner}",
+        f"📅 Вместе {days(couple['since'])} дн.",
+        f"{social.love_level(couple['love'])} · любви: {couple['love']}",
+    ]
+    if couple["married"]:
+        lines.append(f"🏦 Семейный счёт: {couple['bank']} 🪙 (<code>.семья внести 100</code>)")
+    lines.append("🌹 <code>.свидание</code> · 🎁 <code>.подарок 100</code>")
+    await message.reply("\n".join(lines))
+
+
+DATE_EVENTS: Final[tuple[str, ...]] = (
+    "сходили на крышу смотреть на звёзды", "съели один торт на двоих",
+    "гуляли под сакурой из ямки", "до утра смотрели аниме",
+    "устроили пикник у ямки удачи", "катались на карусели и не ссорились",
+)
+
+
+@router.message(command("свидание"))
+async def date_command(message: Message, db: Database) -> None:
+    user = await ready(message, db)
+    if user is None:
+        return
+    chat_id = message.chat.id
+    couple = await social.couple_of(db, chat_id, user.id)
+    if couple is None:
+        await message.reply("Свидание — для пар. Начни с <code>.отношения</code> 💞")
+        return
+
+    love = random.randint(3, 6)
+    wait = await social.date_night(db, couple, love)
+    if wait:
+        await message.reply(f"🌹 Следующее свидание через {wait // 3600} ч {wait % 3600 // 60} мин")
+        return
+    coins = random.randint(20, 60)
+    for uid in (couple["user1"], couple["user2"]):
+        await social.add_coins(db, chat_id, uid, coins)
+    await message.reply(
+        f"🌹 Вы {random.choice(DATE_EVENTS)}.\n❤️ Любовь +{love}, каждому по {coins} 🪙"
+    )
+
+
+@router.message(command("подарок"))
+async def gift(message: Message, args: str, db: Database, bot: Bot) -> None:
+    user = await ready(message, db)
+    if user is None:
+        return
+    chat_id = message.chat.id
+    words = args.split()
+    amount = int(words[0]) if words and words[0].isdecimal() else 0
+    who = await target_id(message, db, " ".join(words[1:]))
+    if who is None:
+        couple = await social.couple_of(db, chat_id, user.id)
+        who = social.partner_of(couple, user.id) if couple is not None else None
+    if not amount or who is None or who == user.id:
+        await message.reply("Пример: <code>.подарок 100</code> реплаем (или партнёру без реплая)")
+        return
+    if not await social.add_coins(db, chat_id, user.id, -amount):
+        await message.reply("Не хватает ямок~")
+        return
+    await social.add_coins(db, chat_id, who, amount)
+    text = (
+        f"🎁 {await label(bot, db, chat_id, user.id)} дарит "
+        f"{await label(bot, db, chat_id, who)} {amount} 🪙"
+    )
+    couple = await social.couple_of(db, chat_id, user.id)
+    if couple is not None and social.partner_of(couple, user.id) == who:
+        gained = await social.add_love(db, couple["id"], max(1, amount // 100))
+        text += f"\n❤️ Любовь +{gained}" if gained else ""
+    await message.reply(text)
+
+
+@router.message(command("друзья"))
+async def list_friends(message: Message, db: Database, bot: Bot) -> None:
+    user = await ready(message, db)
+    if user is None:
+        return
+    friends = await social.friends_of(db, message.chat.id, user.id)
+    names = [await label(bot, db, message.chat.id, f) for f in friends]
+    await message.reply(
+        "🤝 <b>Твои друзья</b>\n" + ("\n".join(names) or "Пока никого: <code>.дружба</code> реплаем")
+    )
+
+
+@router.message(command("раздружиться"))
+async def end_friendship(message: Message, args: str, db: Database) -> None:
+    user = await ready(message, db)
+    if user is None:
+        return
+    who = await target_id(message, db, args)
+    if who is None or not await social.unfriend(db, message.chat.id, user.id, who):
+        await message.reply("Не нашла такого друга~ Ответь реплаем на его сообщение.")
+        return
+    await message.reply("Дружба закончилась~ 🌧")
+
+
+# ---------- тег админа ----------
+
+@router.message(command("тег"))
+async def admin_tag(message: Message, args: str, db: Database, bot: Bot) -> None:
+    """``.тег Котик`` — свой тег; ``.тег чата Котик`` — общий; пусто — сбросить."""
+    rights = await permissions.check_moderation_rights(bot, message)
+    if not rights.allowed:
+        return
+    actor_key = message.sender_chat.id if message.sender_chat else message.from_user.id
+    if cooldown.acquire(message.chat.id, actor_key):
+        return
+    words = args.split()
+    chat_wide = bool(words) and words[0].lower() in ("чата", "общий")
+    text = " ".join(words[1:] if chat_wide else words)
+    if (rights.is_anonymous or message.sender_chat is not None) and not chat_wide:
+        chat_wide = True  # личность анонима неизвестна — тег сохраняется для всего чата
+    tag = admin_tags.clean(text)
+    if text and not tag:
+        await message.reply("Тег пустой после очистки: ссылки и @ не допускаются~")
+        return
+    owner = admin_tags.CHAT_DEFAULT if chat_wide else message.from_user.id
+    await admin_tags.set_tag(db, message.chat.id, owner, tag)
+    scope = "для всего чата (и анонимов)" if chat_wide else "для тебя"
+    await message.reply(
+        f"🏷 Тег {scope}: <b>{html_utils.h(tag)}</b>"
+        if tag
+        else f"🏷 Тег {scope} сброшен — снова «{config.RP_ADMIN_LABEL}»"
+    )

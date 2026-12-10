@@ -43,11 +43,13 @@ from handlers import (
     mafia,
     moderation,
     nickname,
+    pets,
     quiet_hours,
     roleplay,
     rp_custom,
     rules,
     self_info,
+    shop,
     social,
     start,
 )
@@ -205,6 +207,8 @@ def build_dispatcher(db: Database) -> Dispatcher:
     # Раньше РП: свои команды чата не должны перекрывать встроенные.
     dispatcher.include_router(social.router)
     dispatcher.include_router(games.router)
+    dispatcher.include_router(shop.router)
+    dispatcher.include_router(pets.router)
     dispatcher.include_router(mafia.router)
     dispatcher.include_router(roleplay.router)
     dispatcher.include_router(rp_custom.router)

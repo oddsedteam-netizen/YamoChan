@@ -22,6 +22,10 @@
       профиля того, кто её вызвал;
     * :mod:`yamochan.handlers.nickname` — команда ``+ник`` / ``-ник``: свой
       ник вместо данных аккаунта (в том числе для персоны канала);
+    * :mod:`yamochan.handlers.shop` — магазин бустов и коллекционных
+      предметов, рюкзак и продажа;
+    * :mod:`yamochan.handlers.pets` — питомцы: зоомагазин, прокачка,
+      рынок и битвы;
     * :mod:`yamochan.handlers.faq` — гайд FAQ по разделам бота;
     * :mod:`yamochan.handlers.mafia` — игра «Мафия»: лобби, роли в личке,
       ночные действия и дневное голосование;
@@ -43,10 +47,12 @@ __all__ = [
     "mafia",
     "moderation",
     "nickname",
+    "pets",
     "quiet_hours",
     "roleplay",
     "rp_custom",
     "rules",
     "self_info",
+    "shop",
     "start",
 ]

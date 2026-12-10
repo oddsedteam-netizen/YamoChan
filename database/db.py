@@ -45,6 +45,39 @@ CREATE TABLE IF NOT EXISTS rep_votes (
 CREATE INDEX IF NOT EXISTS idx_rep_votes ON rep_votes (from_id, created_at);
 CREATE TABLE IF NOT EXISTS user_about (user_id INTEGER PRIMARY KEY, about TEXT NOT NULL DEFAULT '');
 
+CREATE TABLE IF NOT EXISTS friendships (
+    chat_id INTEGER NOT NULL, user1 INTEGER NOT NULL, user2 INTEGER NOT NULL,
+    since REAL NOT NULL, PRIMARY KEY (chat_id, user1, user2)
+);
+CREATE TABLE IF NOT EXISTS admin_tags (
+    chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, tag TEXT NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS pets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, owner_id INTEGER NOT NULL,
+    species TEXT NOT NULL, name TEXT NOT NULL, level INTEGER NOT NULL DEFAULT 1,
+    xp INTEGER NOT NULL DEFAULT 0, invested INTEGER NOT NULL DEFAULT 0,
+    listed_price INTEGER, trained_at REAL NOT NULL DEFAULT 0,
+    battled_at REAL NOT NULL DEFAULT 0, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pets_owner ON pets (chat_id, owner_id);
+CREATE TABLE IF NOT EXISTS pet_active (
+    chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, pet_id INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS user_boosts (
+    chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, boost TEXT NOT NULL,
+    qty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, user_id, boost)
+);
+CREATE TABLE IF NOT EXISTS item_market (
+    item_id TEXT PRIMARY KEY, day INTEGER NOT NULL, price INTEGER NOT NULL, prev INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_items (
+    chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL, item_id TEXT NOT NULL,
+    bought_at REAL NOT NULL, bought_price INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, user_id, item_id)
+);
+
 CREATE TABLE IF NOT EXISTS profile_settings (
     user_id      INTEGER PRIMARY KEY,
     favorite_rp  TEXT    NOT NULL DEFAULT '',
@@ -200,6 +233,13 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     # сравниваем заранее приведённое значение (casefold).
     ("users", "nick_key", "TEXT NOT NULL DEFAULT ''"),
     ("chat_users", "is_raid_suspect", "INTEGER NOT NULL DEFAULT 0"),
+    # Отношения 2.0: помолвка, «любовь», семейный счёт и свидания.
+    ("couples", "engaged", "INTEGER NOT NULL DEFAULT 0"),
+    ("couples", "love", "INTEGER NOT NULL DEFAULT 0"),
+    ("couples", "bank", "INTEGER NOT NULL DEFAULT 0"),
+    ("couples", "last_date", "REAL NOT NULL DEFAULT 0"),
+    ("couples", "love_day", "TEXT NOT NULL DEFAULT ''"),
+    ("couples", "love_today", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 LEGACY_SETTINGS_KEYS: tuple[str, ...] = (

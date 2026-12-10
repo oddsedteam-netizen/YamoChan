@@ -206,41 +206,168 @@ def partner_of(couple: Any, user_id: int) -> int:
     return couple["user2"] if couple["user1"] == user_id else couple["user1"]
 
 
-async def can_pair(db: Database, chat_id: int, a: int, b: int, marry: bool) -> Optional[str]:
-    """Причина, по которой пару создать нельзя, или None."""
+# ---------- отношения: ступени и любовь ----------
+
+KINDS: Final[tuple[str, ...]] = ("date", "engage", "marry", "friend")
+LOVE_LEVELS: Final[tuple[tuple[int, str], ...]] = (
+    (180, "💞 Родство душ"), (90, "❤️ Любовь"), (40, "😍 Влюблённость"),
+    (15, "😊 Симпатия"), (0, "🌱 Знакомство"),
+)
+LOVE_DAILY_CAP = 12
+DATE_COOLDOWN = 12 * 3600
+MAX_FRIENDS = 10
+DECLINE_PAUSE = 600
+
+
+def love_level(love: int) -> str:
+    return next(title for floor, title in LOVE_LEVELS if love >= floor)
+
+
+def stage(couple: Any) -> str:
+    if couple["married"]:
+        return "💍 в браке"
+    return "💎 помолвлены" if couple["engaged"] else "💞 вместе"
+
+
+def _pair_key(a: int, b: int) -> tuple[int, int]:
+    return (a, b) if a < b else (b, a)
+
+
+async def friends_of(db: Database, chat_id: int, user_id: int) -> list[int]:
+    rows = await db.fetch_all(
+        "SELECT user1, user2 FROM friendships WHERE chat_id = ? AND (user1 = ? OR user2 = ?) ORDER BY since",
+        (chat_id, user_id, user_id),
+    )
+    return [r["user2"] if r["user1"] == user_id else r["user1"] for r in rows]
+
+
+async def can_start(db: Database, chat_id: int, a: int, b: int, kind: str) -> Optional[str]:
+    """Причина, по которой предложить нельзя, или None."""
     if a == b:
         return "С собой нельзя~ 🙃"
+    if b < 0:
+        return "Канал не сможет нажать кнопку ответа~ 📢"
+    if kind == "friend":
+        friends = await friends_of(db, chat_id, a)
+        if b in friends:
+            return "Вы уже друзья~ 🤝"
+        if len(friends) >= MAX_FRIENDS or len(await friends_of(db, chat_id, b)) >= MAX_FRIENDS:
+            return f"Друзей бывает не больше {MAX_FRIENDS}~"
+        return None
     first = await couple_of(db, chat_id, a)
     second = await couple_of(db, chat_id, b)
-    if first is not None and partner_of(first, a) == b:
-        if first["married"]:
-            return "Вы уже в браке~ 💍"
-        return None if marry else "Вы уже вместе~ 💞"
-    if first is not None or second is not None:
-        return "Кто-то из вас уже занят~ 💔"
+    together = first is not None and partner_of(first, a) == b
+    if kind == "date":
+        if together:
+            return "Вы уже вместе~ 💞"
+        if first is not None or second is not None:
+            return "Кто-то из вас уже занят~ 💔"
+        return None
+    if not together:
+        return "Сначала нужны отношения: <code>.отношения</code> 💞"
+    if first["married"]:
+        return "Вы уже в браке~ 💍"
+    if kind == "engage" and first["engaged"]:
+        return "Вы уже помолвлены~ 💎"
     return None
 
 
-async def pair(db: Database, chat_id: int, a: int, b: int, marry: bool) -> Optional[str]:
+async def pair(db: Database, chat_id: int, a: int, b: int, kind: str) -> Optional[str]:
+    """Заключить союз (повторная проверка внутри замка)."""
     async with lock:
-        error = await can_pair(db, chat_id, a, b, marry)
+        error = await can_start(db, chat_id, a, b, kind)
         if error:
             return error
-        existing = await couple_of(db, chat_id, a)
-        if existing is None:
+        now = time.time()
+        if kind == "friend":
+            x, y = _pair_key(a, b)
             await db.execute(
-                "INSERT INTO couples (chat_id, user1, user2, married, since) VALUES (?, ?, ?, ?, ?)",
-                (chat_id, a, b, int(marry), time.time()),
+                "INSERT OR IGNORE INTO friendships (chat_id, user1, user2, since) VALUES (?, ?, ?, ?)",
+                (chat_id, x, y, now),
+            )
+        elif kind == "date":
+            await db.execute(
+                "INSERT INTO couples (chat_id, user1, user2, married, since) VALUES (?, ?, ?, 0, ?)",
+                (chat_id, a, b, now),
+            )
+        elif kind == "engage":
+            await db.execute(
+                "UPDATE couples SET engaged = 1, love = love + 10 WHERE chat_id = ? AND (user1 = ? OR user2 = ?)",
+                (chat_id, a, a),
             )
         else:
             await db.execute(
-                "UPDATE couples SET married = 1, since = ? WHERE id = ?", (time.time(), existing["id"])
+                "UPDATE couples SET married = 1, engaged = 0, love = love + 20, since = ? "
+                "WHERE chat_id = ? AND (user1 = ? OR user2 = ?)",
+                (now, chat_id, a, a),
             )
     return None
 
 
-async def unpair(db: Database, couple_id: int) -> None:
-    await db.execute("DELETE FROM couples WHERE id = ?", (couple_id,))
+async def unfriend(db: Database, chat_id: int, a: int, b: int) -> bool:
+    x, y = _pair_key(a, b)
+    return await db.execute_rowcount(
+        "DELETE FROM friendships WHERE chat_id = ? AND user1 = ? AND user2 = ?", (chat_id, x, y)
+    ) == 1
+
+
+async def add_love(db: Database, couple_id: int, amount: int, *, capped: bool = True) -> int:
+    """Начислить любовь. Мелкие поводы (РП, подарки) ограничены в сутки."""
+    async with lock:
+        row = await db.fetch_one("SELECT love_day, love_today FROM couples WHERE id = ?", (couple_id,))
+        if row is None:
+            return 0
+        day = _day_key()
+        used = int(row["love_today"]) if row["love_day"] == day else 0
+        gain = min(amount, max(0, LOVE_DAILY_CAP - used)) if capped else amount
+        if gain <= 0:
+            return 0
+        await db.execute(
+            "UPDATE couples SET love = love + ?, love_day = ?, love_today = ? WHERE id = ?",
+            (gain, day, used + gain if capped else used, couple_id),
+        )
+    return gain
+
+
+async def date_night(db: Database, couple: Any, amount: int) -> int:
+    """Свидание: 0 при успехе или сколько секунд ждать."""
+    now = time.time()
+    if not await db.execute_rowcount(
+        "UPDATE couples SET last_date = ?, love = love + ? WHERE id = ? AND last_date <= ?",
+        (now, amount, couple["id"], now - DATE_COOLDOWN),
+    ):
+        fresh = await db.fetch_value("SELECT last_date FROM couples WHERE id = ?", (couple["id"],), default=now)
+        return max(1, int(float(fresh) + DATE_COOLDOWN - now))
+    return 0
+
+
+async def bank_move(db: Database, chat_id: int, couple_id: int, user_id: int, amount: int, deposit: bool) -> bool:
+    """Внести в семейный счёт или снять с него (атомарно)."""
+    if amount <= 0:
+        return False
+    if deposit:
+        if not await add_coins(db, chat_id, user_id, -amount):
+            return False
+        await db.execute("UPDATE couples SET bank = bank + ? WHERE id = ?", (amount, couple_id))
+        return True
+    if not await db.execute_rowcount(
+        "UPDATE couples SET bank = bank - ? WHERE id = ? AND bank >= ?", (amount, couple_id, amount)
+    ):
+        return False
+    await add_coins(db, chat_id, user_id, amount)
+    return True
+
+
+async def unpair(db: Database, chat_id: int, couple: Any) -> int:
+    """Расторгнуть союз. Семейный счёт делится пополам, возвращает долю каждого."""
+    async with lock:
+        if not await db.execute_rowcount("DELETE FROM couples WHERE id = ?", (couple["id"],)):
+            return 0
+        share = int(couple["bank"]) // 2
+        if share:
+            for uid in (couple["user1"], couple["user2"]):
+                await add_coins(db, chat_id, uid, share)
+    return share
 
 
 async def marriages(db: Database, chat_id: int) -> list[Any]:

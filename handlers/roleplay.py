@@ -37,7 +37,15 @@ from database import queries
 from database.db import Database
 from database.models import ChatInfo, UserProfile
 from keyboards import inline
-from services import cooldown, permissions, personas, profile as profile_service, rp_commands
+from services import (
+    admin_tags,
+    cooldown,
+    permissions,
+    personas,
+    profile as profile_service,
+    rp_commands,
+    social,
+)
 from utils import actors, command_filter, error_handler, html_utils, telegram
 from utils.dedup import EventDedup
 
@@ -188,6 +196,13 @@ RP_ALIASES: Final[dict[str, str]] = {
     "шлепнуть": "шлёпнуть",
     "отшлепать": "отшлёпать",
 }
+
+# Нежные РП между партнёрами понемногу растят «любовь» пары.
+LOVE_ACTIONS: Final[frozenset[str]] = frozenset({
+    "обнять", "поцеловать", "погладить", "приласкать", "чмокнуть", "зацеловать", "приголубить",
+    "согреть", "укрыть", "любоваться", "обожать", "скучать", "флиртовать", "признаться",
+    "приобнять", "прижать", "угостить", "поняшиться", "пригласить", "подарить",
+})
 
 NO_TARGET_TEXT: Final[str] = "А кого?~ 🤔"
 UNKNOWN_TARGET_TEXT: Final[str] = "Не могу найти этого пользователя~ 🤔"
@@ -670,8 +685,8 @@ async def handle_roleplay(
         sender_name = ""
         actor_label: Optional[str] = None
         if anonymous:
-            # Анонимный админ поста: имени нет по определению — только «Админ».
-            actor_label = config.RP_ADMIN_LABEL
+            # Анонимный админ поста: имени нет по определению — только тег чата.
+            actor_label = html_utils.h(await admin_tags.tag_for(db, chat_id))
         elif channel is not None:
             channel_name = await personas.actor_display_name(
                 db, actor, fallback=channel.title or "канал"
@@ -687,7 +702,9 @@ async def handle_roleplay(
                     if await permissions.is_hidden_actor(
                         bot, db, chat_id, sender.id, message
                     ):
-                        actor_label = config.RP_ADMIN_LABEL
+                        actor_label = html_utils.h(
+                            await admin_tags.tag_for(db, chat_id, sender.id)
+                        )
                 except Exception as exc:
                     logger.info("Не удалось проверить админа для РП-команды: %s", exc)
         if actor_label is not None:
@@ -706,6 +723,13 @@ async def handle_roleplay(
             ),
             parse_mode=ParseMode.HTML,
         )
+        if sender_id and target[0] and command.name in LOVE_ACTIONS and actor_label is None:
+            try:
+                couple = await social.couple_of(db, chat_id, sender_id)
+                if couple is not None and social.partner_of(couple, sender_id) == target[0]:
+                    await social.add_love(db, couple["id"], 1)
+            except Exception as exc:
+                logger.info("Не удалось начислить любовь за РП: %s", exc)
         logger.info(
             "РП-команда «.%s»: %s → %s в чате %s (скрыт автор: %s, комментарий: %s)",
             command.name,

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import secrets
 import time
-from typing import Final
+from dataclasses import dataclass, field
+from typing import Final, Optional
 
 from aiogram import Bot, F, Router
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -14,8 +16,9 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 import config
 from database import queries
 from database.db import Database
-from handlers.social import command, label, ready, target_id
-from services import achievements, permissions, social
+from handlers.social import NO_BUTTONS, command, label, ready, target_id
+from services import achievements, items, permissions, social
+from services import duel as duel_engine
 from utils import error_handler
 
 logger = logging.getLogger(__name__)
@@ -26,7 +29,6 @@ router.message.filter(F.chat.type.in_({"group", "supergroup"}))
 GAMES_KEY = "games_enabled"
 MAX_BET = 1000
 POLL_COOLDOWN = 60
-_duels: dict[str, tuple[int, int, int, int, float]] = {}
 _polls: dict[int, float] = {}
 
 HELP = (
@@ -37,14 +39,19 @@ HELP = (
     "<code>.монетка 50 орёл</code> / <code>решка</code>\n"
     "<code>.кубик 50</code> — против меня\n"
     "<code>.слоты 50</code>\n"
-    "<code>.дуэль 50</code> — реплаем\n"
+    "<code>.дуэль 50</code> — стрельба на двоих, реплаем\n"
+    "<code>.магазин</code>, <code>.рюкзак</code> — бусты и коллекция\n"
+    "<code>.зоомагазин</code>, <code>.питомцы</code>, <code>.битва</code> — питомцы\n"
     "<code>.мафия</code> — партия в чате (роли в личке)\n"
     "<code>.игры вкл</code> / <code>выкл</code> — админам\n\n"
     "👤 <code>.профиль</code>, <code>.ачивки</code>, <code>.настройки</code>, "
     "<code>.осебе текст</code>, <code>.реп</code> реплаем, <code>.топреп</code>\n"
     "🎭 <code>.ник Мила</code> — свой ник (или <code>.ник</code> — показать)\n"
-    "❤️ <code>.отношения</code>, <code>.брак</code>, <code>.расстаться</code>, "
-    "<code>.развод да</code>, <code>.браки</code>\n"
+    "❤️ <code>.отношения</code> → <code>.помолвка</code> → <code>.брак</code>, <code>.пара</code>, "
+    "<code>.свидание</code>, <code>.подарок 100</code>, <code>.семья внести 100</code>, "
+    "<code>.расстаться</code>, <code>.развод да</code>, <code>.браки</code>\n"
+    "🤝 <code>.дружба</code>, <code>.друзья</code>, <code>.раздружиться</code>\n"
+    "🏷 <code>.тег Котик</code> / <code>.тег чата Котик</code> — админам, вместо «Админ»\n"
     "📊 <code>.опрос Вопрос | да | нет</code> (<code>.опрос открытый …</code> — с именами)\n"
     "💡 Команды понимают <code>.</code>, <code>/</code> и <code>!</code> — как удобнее"
 )
@@ -200,6 +207,68 @@ async def slots(message: Message, args: str, db: Database) -> None:
     )
 
 
+# ---------- дуэль на выстрелах ----------
+
+TURN_SECONDS = 45
+_challenges: dict[str, tuple[int, int, int, int, float]] = {}
+_matches: dict[str, "Match"] = {}
+_busy: set[tuple[int, int]] = set()
+_tasks: set[asyncio.Task] = set()
+
+
+@dataclass
+class Match:
+    chat_id: int
+    bet: int
+    duel: duel_engine.Duel
+    names: dict[int, str]
+    log: list[str]
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    message: Optional[Message] = None
+
+
+def duel_keyboard(key: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🔫 Выстрелить", callback_data=f"dl:shoot:{key}"),
+        InlineKeyboardButton(text="🔄 UNO", callback_data=f"dl:uno:{key}"),
+    ]])
+
+
+def describe(event: tuple, names: dict[int, str]) -> str:
+    kind = event[0]
+    if kind == "armor":
+        return f"🛡 Броня {names[event[1]]} приняла удар на себя"
+    if kind == "miss":
+        return f"💨 {names[event[1]]} промахнулся"
+    if kind == "hit":
+        return f"💥 {names[event[1]]} попал — {names[event[2]]} выбыл(а)!"
+    if kind == "medkit":
+        return f"🩹 {names[event[2]]} ранен(а), но аптечка спасла"
+    if kind == "again":
+        return f"🍀 Второй шанс: {names[event[1]]} стреляет снова"
+    return "🤝 Патроны кончились — ничья"
+
+
+def board(match: Match) -> str:
+    duel = match.duel
+    shooter = match.names[duel.turn]
+    header = (
+        f"⚔️ <b>{match.names[duel.a.uid]}</b> против <b>{match.names[duel.b.uid]}</b> · ставка {match.bet} 🪙\n"
+        f"🎒 Бустов: {len(duel.a.boosts)} / {len(duel.b.boosts)} · выстрелов: {duel.shots}/{duel_engine.MAX_SHOTS}"
+    )
+    tail = "\n".join(match.log[-5:])
+    if duel.finished:
+        return f"{header}\n\n{tail}"
+    return f"{header}\n\n{tail}\n\n🎯 Стреляет <b>{shooter}</b> ({TURN_SECONDS} с на ход)"
+
+
+def short_names(a: int, b: int, label_a: str, label_b: str) -> dict[int, str]:
+    """Одинаковые подписи (два «Админа») различаем номерами."""
+    if label_a == label_b:
+        return {a: f"{label_a} №1", b: f"{label_b} №2"}
+    return {a: label_a, b: label_b}
+
+
 @router.message(command("дуэль"))
 async def duel(message: Message, args: str, db: Database, bot: Bot) -> None:
     user = await ready(message, db)
@@ -208,24 +277,32 @@ async def duel(message: Message, args: str, db: Database, bot: Bot) -> None:
     bet = parse_bet(args)
     rest = " ".join(args.split()[1:])
     who = await target_id(message, db, rest)
-    if who is not None and who < 0:
-        await message.reply("Это персона канала — дуэль с каналом не получится~ 💕")
+    if user.id < 0 or (who is not None and who < 0):
+        await message.reply(NO_BUTTONS)
         return
     if not bet or who is None or who == user.id:
         await message.reply("Пример: <code>.дуэль 50</code> реплаем на соперника")
         return
+    chat_id = message.chat.id
+    if (chat_id, user.id) in _busy or (chat_id, who) in _busy:
+        await message.reply("Кто-то из вас уже в дуэли~")
+        return
+    if await social.balance(db, chat_id, user.id) < bet:
+        await message.reply("У тебя нет столько ямок~")
+        return
     now = time.time()
-    for key in [k for k, v in _duels.items() if v[4] < now]:
-        del _duels[key]
+    for key in [k for k, v in _challenges.items() if v[4] < now]:
+        del _challenges[key]
     key = secrets.token_hex(6)
-    _duels[key] = (message.chat.id, user.id, who, bet, now + 120)
+    _challenges[key] = (chat_id, user.id, who, bet, now + 120)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="⚔️ Принять", callback_data=f"duel:yes:{key}"),
         InlineKeyboardButton(text="🏳 Отказ", callback_data=f"duel:no:{key}"),
     ]])
     await message.reply(
-        f"⚔️ {await label(bot, db, message.chat.id, user.id)} вызывает "
-        f"<a href=\"tg://user?id={who}\">тебя</a> на дуэль за {bet} 🪙",
+        f"⚔️ {await label(bot, db, chat_id, user.id)} вызывает "
+        f"<a href=\"tg://user?id={who}\">тебя</a> на дуэль за {bet} 🪙\n"
+        "Стреляете по очереди, бусты из <code>.рюкзак</code> сработают сами.",
         reply_markup=keyboard,
     )
 
@@ -234,7 +311,7 @@ async def duel(message: Message, args: str, db: Database, bot: Bot) -> None:
 async def duel_answer(callback: CallbackQuery, db: Database, bot: Bot) -> None:
     try:
         _, answer, key = callback.data.split(":", 2)
-        data = _duels.get(key)
+        data = _challenges.get(key)
         if data is None or data[4] < time.time():
             await callback.answer("Дуэль уже неактуальна~", show_alert=True)
             return
@@ -242,27 +319,141 @@ async def duel_answer(callback: CallbackQuery, db: Database, bot: Bot) -> None:
         if callback.from_user.id != who:
             await callback.answer("Вызывали не тебя~", show_alert=True)
             return
-        _duels.pop(key, None)
+        _challenges.pop(key, None)
         if answer != "yes":
             await callback.message.edit_text("🏳 Дуэль отклонена")
-        elif not await social.add_coins(db, chat_id, who, -bet):
-            await callback.message.edit_text("У принявшего не хватает ямок~")
-        elif not await social.add_coins(db, chat_id, author, -bet):
-            await social.add_coins(db, chat_id, who, bet)
-            await callback.message.edit_text("У вызвавшего уже не хватает ямок~")
-        else:
-            winner = random.choice((author, who))
-            await social.add_coins(db, chat_id, winner, bet * 2)
-            await social.award_rep(db, chat_id, winner, 1, kind="duel", daily_cap=3)
-            wins = await social.bump_game_stat(db, winner, "duels_won")
-            awarded = await achievements.check_stat(db, winner, "duels_won", wins)
-            await callback.message.edit_text(
-                f"⚔️ Победил(а) {await label(bot, db, chat_id, winner)}: +{bet} 🪙"
-                + achievements.new_awarded_line(awarded)
-            )
+            await callback.answer()
+            return
+        if (chat_id, author) in _busy or (chat_id, who) in _busy:
+            await callback.message.edit_text("Кто-то из вас уже в другой дуэли~")
+            await callback.answer()
+            return
+        for uid in (author, who):
+            if await social.balance(db, chat_id, uid) < bet:
+                await callback.message.edit_text("У кого-то из вас уже не хватает ямок~")
+                await callback.answer()
+                return
+        fighters = []
+        for uid in (author, who):
+            have = await items.boosts_of(db, chat_id, uid)
+            fighters.append(duel_engine.Fighter(uid, {code for code in have if code in items.BOOST_BY_CODE}))
+        names = short_names(
+            author, who, await label(bot, db, chat_id, author), await label(bot, db, chat_id, who)
+        )
+        match = Match(chat_id, bet, duel_engine.start(fighters[0], fighters[1], random.Random()), names, [])
+        match.message = callback.message
+        _matches[key] = match
+        _busy.update({(chat_id, author), (chat_id, who)})
+        await callback.message.edit_text(board(match), reply_markup=duel_keyboard(key))
+        arm_timer(key, bot, db)
         await callback.answer()
     except Exception as exc:
         error_handler.log_exception("дуэли", exc)
+
+
+def arm_timer(key: str, bot: Bot, db: Database) -> None:
+    """Если игрок молчит, за него стреляет бот — ставки не зависают."""
+    match = _matches.get(key)
+    if match is None:
+        return
+    version = match.duel.version
+
+    async def tick() -> None:
+        await asyncio.sleep(TURN_SECONDS)
+        current = _matches.get(key)
+        if current is None or current.duel.version != version:
+            return
+        try:
+            await take_turn(key, current.duel.turn, bot, db, auto=True)
+        except Exception as exc:
+            error_handler.log_exception("автоходе дуэли", exc)
+
+    task = asyncio.create_task(tick())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+async def take_turn(key: str, uid: int, bot: Bot, db: Database, *, auto: bool = False) -> Optional[str]:
+    """Выстрел игрока. Возвращает текст отказа или None."""
+    match = _matches.get(key)
+    if match is None:
+        return "Дуэль уже закончилась~"
+    async with match.lock:
+        duel = match.duel
+        if duel.finished:
+            return "Дуэль уже закончилась~"
+        if duel.turn != uid:
+            return "Сейчас не твой ход~"
+        events = duel_engine.shoot(duel, random.Random())
+        if auto:
+            match.log.append("⏰ Время вышло — выстрел за игрока")
+        match.log.extend(describe(e, match.names) for e in events)
+        if duel.finished:
+            await settle(key, match, db)
+        await edit_board(match, key, duel.finished)
+    if not duel.finished:
+        arm_timer(key, bot, db)
+    return None
+
+
+async def edit_board(match: Match, key: str, finished: bool) -> None:
+    if match.message is None:
+        return
+    try:
+        await match.message.edit_text(board(match), reply_markup=None if finished else duel_keyboard(key))
+    except Exception as exc:
+        error_handler.log_exception("обновлении дуэли", exc)
+
+
+async def settle(key: str, match: Match, db: Database) -> None:
+    """Расчёт: ставка переходит от проигравшего, бусты списываются."""
+    duel = match.duel
+    chat_id = match.chat_id
+    _matches.pop(key, None)
+    for fighter in (duel.a, duel.b):
+        _busy.discard((chat_id, fighter.uid))
+        for code in duel_engine.used_boosts(duel, fighter.uid):
+            await items.consume_boost(db, chat_id, fighter.uid, code)
+    if duel.winner is None:
+        return
+    winner = duel.winner
+    loser = duel.opponent(winner).uid
+    # Ставка не замораживалась, поэтому забираем сколько есть.
+    pay = min(match.bet, await social.balance(db, chat_id, loser))
+    if pay and await social.add_coins(db, chat_id, loser, -pay):
+        await social.add_coins(db, chat_id, winner, pay)
+    await social.award_rep(db, chat_id, winner, 1, kind="duel", daily_cap=3)
+    wins = await social.bump_game_stat(db, winner, "duels_won")
+    awarded = await achievements.check_stat(db, winner, "duels_won", wins)
+    match.log.append(f"🏆 {match.names[winner]} забирает {pay} 🪙" + achievements.new_awarded_line(awarded))
+
+
+@router.callback_query(F.data.startswith("dl:"))
+async def duel_buttons(callback: CallbackQuery, db: Database, bot: Bot) -> None:
+    try:
+        _, action, key = callback.data.split(":", 2)
+        match = _matches.get(key)
+        uid = callback.from_user.id
+        if match is None:
+            await callback.answer("Дуэль уже закончилась~", show_alert=True)
+            return
+        if uid not in (match.duel.a.uid, match.duel.b.uid):
+            await callback.answer("Ты не участвуешь~", show_alert=True)
+            return
+        if action == "shoot":
+            refusal = await take_turn(key, uid, bot, db)
+        else:
+            async with match.lock:
+                ok = duel_engine.play_uno(match.duel, uid)
+                if ok:
+                    match.log.append(f"🔄 {match.names[uid]} играет UNO и забирает ход!")
+                    await edit_board(match, key, False)
+            refusal = None if ok else "UNO сейчас не сыграть: нет карты или ход уже твой~"
+            if ok:
+                arm_timer(key, bot, db)
+        await callback.answer(refusal or "", show_alert=bool(refusal))
+    except Exception as exc:
+        error_handler.log_exception("кнопках дуэли", exc)
 
 
 def parse_poll(args: str):

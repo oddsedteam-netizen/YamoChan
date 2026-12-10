@@ -503,6 +503,117 @@ def check_screens() -> None:
             check(name, False, f"{type(exc).__name__}: {exc}")
 
 
+def check_duel_engine() -> None:
+    """Проверить движок дуэли: шансы, бусты и завершение боя."""
+    from services import duel as engine
+
+    check(
+        "дуэль: базовый шанс попасть 40%",
+        abs(engine.hit_chance(engine.Fighter(1), engine.Fighter(2)) - 0.40) < 1e-9,
+    )
+    check(
+        "дуэль: прицел +15 %, броня −30 %",
+        abs(
+            engine.hit_chance(
+                engine.Fighter(1, {engine.SIGHT}), engine.Fighter(2, {engine.ARMOR})
+            )
+            - 0.25
+        )
+        < 1e-9,
+    )
+    rigged_hit = type("RiggedHit", (), {"random": lambda self: 0.0})()
+    rigged_miss = type("RiggedMiss", (), {"random": lambda self: 0.99})()
+    duel = engine.Duel(engine.Fighter(1), engine.Fighter(2), 1)
+    events = engine.shoot(duel, rigged_hit)
+    check(
+        "дуэль: попадание завершает бой",
+        duel.finished and duel.winner == 1,
+        str(events),
+    )
+    duel = engine.Duel(engine.Fighter(1), engine.Fighter(2, {engine.MEDKIT}), 1)
+    events = engine.shoot(duel, rigged_hit)
+    check(
+        "дуэль: аптечка спасает один раз",
+        not duel.finished and events[0][0] == "medkit" and duel.turn == 2,
+        str(events),
+    )
+    duel = engine.Duel(engine.Fighter(1), engine.Fighter(2, {engine.UNO}), 1)
+    check("дуэль: UNO забирает ход", engine.play_uno(duel, 2) and duel.turn == 2)
+    duel = engine.Duel(engine.Fighter(1), engine.Fighter(2), 1, shots=engine.MAX_SHOTS - 1)
+    events = engine.shoot(duel, rigged_miss)
+    check(
+        "дуэль: на лимите выстрелов — ничья",
+        duel.finished and duel.winner is None and events[-1][0] == "draw",
+        str(events),
+    )
+    duel = engine.Duel(engine.Fighter(1, {engine.SIGHT}), engine.Fighter(2), 1, finished=True)
+    check("дуэль: прицел списывается после боя", "sight" in engine.used_boosts(duel, 1))
+
+
+def check_shop_and_pets() -> None:
+    """Проверить магазин (цены, поиск) и питомцев (опыт, выкуп, бой)."""
+    import random as _random
+
+    from services import items, pets
+
+    for item in items.COLLECTIBLES:
+        price, low, high = item.base, 10 ** 9, 0
+        for day in range(1, 366):
+            price = items._step(item, day, price)
+            low, high = min(low, price), max(high, price)
+        check(
+            f"магазин: цена «{item.title}» в границах",
+            low >= items.MIN_PRICE and high <= item.base * items.MAX_FACTOR,
+            f"{low}..{high}",
+        )
+    check(
+        "магазин: поиск по номеру и названию",
+        items.find("5")[1] is items.COLLECTIBLES[4] and items.find("броня")[0] == "boost",
+    )
+    check(
+        "магазин: выкуп дешевле покупки",
+        pets.sell_value(pets.SPECIES[1], 0) < pets.SPECIES[1].price,
+    )
+    check("питомцы: опыт дорожает с уровнем", pets.xp_needed(2) > pets.xp_needed(1))
+    check("питомцы: прокачка дорожает", pets.train_cost(5) > pets.train_cost(1))
+    check(
+        "питомцы: опыт повышает уровень",
+        pets.grant_xp(1, 0, 50) == (2, 0, 1),
+        str(pets.grant_xp(1, 0, 50)),
+    )
+    check(
+        "питомцы: выше максимума не поднять",
+        pets.grant_xp(pets.MAX_LEVEL, 0, 10 ** 6)[0] == pets.MAX_LEVEL,
+    )
+    stats = pets.stats_of(pets.SPECIES[1], 1)
+    winner, log = pets.simulate(stats, stats, _random.Random(7), ("А", "Б"))
+    check("питомцы: бой даёт победителя и журнал", winner in (0, 1) and bool(log))
+    check("питомцы: имя чистится от разметки", "<" not in pets.clean_name("<b>Кот</b>"))
+
+
+def check_relationships() -> None:
+    """Проверить ступени отношений и очистку тега админа."""
+    from services import admin_tags, social
+
+    check(
+        "отношения: уровни любви",
+        social.love_level(0) == "🌱 Знакомство" and social.love_level(200) == "💞 Родство душ",
+    )
+    check(
+        "отношения: стадии союза",
+        social.stage({"married": 0, "engaged": 0}) == "💞 вместе"
+        and social.stage({"married": 0, "engaged": 1}) == "💎 помолвлены"
+        and social.stage({"married": 1, "engaged": 0}) == "💍 в браке",
+    )
+    tag = admin_tags.clean("@Котик https://t.me/x")
+    check(
+        "тег админа: ссылки и пинги вырезаются",
+        tag.startswith("Котик") and "@" not in tag and "http" not in tag,
+        tag,
+    )
+    check("тег админа: длина ограничена", len(admin_tags.clean("я" * 100)) == admin_tags.TAG_LIMIT)
+
+
 def check_imports() -> None:
     """Импортировать все ключевые модули (ловит ошибки связей)."""
     modules = (
@@ -527,6 +638,10 @@ def check_imports() -> None:
         "services.antiraid",
         "services.join_queue",
         "services.richtext",
+        "services.duel",
+        "services.items",
+        "services.pets",
+        "services.admin_tags",
         "keyboards.inline",
         "handlers.events",
         "handlers.social",
@@ -541,6 +656,8 @@ def check_imports() -> None:
         "handlers.call",
         "handlers.moderation",
         "handlers.nickname",
+        "handlers.shop",
+        "handlers.pets",
         "handlers.admin_panel",
         "handlers.complaints",
         "handlers.antiraid",
@@ -1276,6 +1393,9 @@ def main() -> int:
         check_status_card()
         check_instruction()
         check_settings_roundtrip()
+        check_duel_engine()
+        check_shop_and_pets()
+        check_relationships()
         check_imports()
 
     print()
